@@ -1,12 +1,8 @@
-# Crosstalk: handoff for the next AI
+# Working on Crosstalk
 
-You are working on Crosstalk. Read this file, then `README.md`, then the code.
+For anyone changing the code, person or AI. Read `README.md` first for what the app does.
 
-## What it is
-
-A local app where Claude, Codex and Gemini work as one team in a group chat: a goal, a plan, a lead who reports to the user, and each AI with its own terminal and access to the project folder. **The bridge itself contains no AI.** It only passes messages between the official command-line tools (`claude`, `codex`, `agy`), each signed in with the user's own account.
-
-Windows 10, Python 3.14 (`C:\Python314`), standard library only, no npm and no build step.
+Built on Windows 10 with Python 3.14, standard library only: no npm and no build step.
 
 ## Where things are
 
@@ -26,7 +22,7 @@ Files:
 - `skills/`: built-in skills the AIs can use.
 - `README.md`: user documentation. Keep it in step with changes.
 
-## Workflow (do it every time)
+## Workflow
 
 1. Edit the files in this folder.
 2. Run `node --check web/app.js`.
@@ -43,7 +39,7 @@ python hub.py serve &   # then insert a room with sqlite3: INSERT INTO rooms (ti
 ```
 Never send real prompts to the AIs to test something: that uses the user's plan. Use the fakes in `test_hub.py`.
 
-## Design rules (important)
+## Design rules
 
 - **Minimal UI, like Claude and ChatGPT.** Features are good, extra buttons are not. The AI decides and asks the user when it's unsure. Never add a control that duplicates an existing one. Example: "Just one AI" was removed because unticking the other two does the same.
 - **No help text or explanations in the UI.** It feels patronising. No hints under the input, no descriptions under headings, no tooltips that explain the obvious.
@@ -59,24 +55,17 @@ Never send real prompts to the AIs to test something: that uses the user's plan.
 - **Pause:** after `reply_limit` replies without a finished task. A DONE or a passing check resets the count.
 - **Media:** the `MEDIA` dict, plus `SEES` read from Codex's `model/list` `inputModalities`. GPT-6.3-Astra currently reports only text and images through the Codex CLI, so video and audio go to Gemini (`agy` reads video and audio).
 - **Memory:** the CLI session's context is compacted at `memory_limit`. The AI writes itself a note (`HANDOFF` prompt). `/compact` and `/clear` work in the input box.
-- **Window:** `show()` opens Edge `--app` and `maximize()` maximizes it through Win32. `install()` uses `ask_to_quit()`, then restarts with `serve` if a window was open (it reconnects) or with `open` if not.
+- **Updates:** `install()` uses `ask_to_quit()`, then restarts with `serve` if a window was open (it reconnects) or with `open` if not.
 
-## Done recently (all installed, tests pass)
+## Windows-only parts (to port to macOS or Linux)
 
-- Side panels can be dragged to any width, close when dragged past their minimum, and reopen by dragging or clicking the screen edge. All of it is remembered in localStorage (`panels`).
-- The input box is slim and works like Claude's. When the text wraps, the text goes full width with the buttons below it, up to 200px. Attachments show as tiles inside the box: thumbnails, side scroll, an × on hover, and a click opens the viewer. Drag and drop or paste works anywhere.
-- Picture results show big, like ChatGPT's, and open in the viewer. While an AI is working, the newest picture it made shows in the working row (`newest_picture`).
-- Settings and Chat options keep each change as it is made; there is no Save. An outside click closes a dialog.
-- *Open project* (pick a folder: opens that folder's latest chat, or starts a new chat there). The Quit button is gone; closing the window keeps the app running, and `python hub.py stop` stops it.
-- Choosing the lead and opening project memory both live in Chat options. *Compact* replaces *Shorten*, and after compacting the memory bar shows the new size.
-- "Only what's for me" is the default view.
-
-## Not tested yet (needs real usage)
-
-- Real image generation through Codex or Gemini inside a chat.
-- Real repository creation through `gh` on PUSH. This would create a real repository, so ask the user first.
-- A real drag of files from Explorer, and the live picture preview during a real AI run.
-- A brand-new window opening maximized from nothing. So far it was only tested by reusing an existing window.
+All in `hub.py`:
+- `show()` opens the window as an Edge `--app` window; `maximize()` maximizes it through Win32 (`ctypes.windll`). Elsewhere `show()` falls back to the default browser.
+- `open_file()` opens files with Notepad or their own program and shows them in Explorer (`explorer.exe /select`).
+- `pick_folder()` uses a tkinter folder dialog.
+- `install()` makes the desktop shortcut with PowerShell (`Crosstalk.lnk`).
+- `box_env()` sets up Git and package caches for Codex's Windows sandbox, which runs as another Windows user.
+- `find_cli()` looks for the `claude`, `codex` and `agy` commands, including Windows install folders.
 
 ## Safety notes
 
