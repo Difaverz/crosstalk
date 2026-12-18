@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Crosstalk</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<aside id="chats" aria-label="Chats" tabindex="-1">
+  <div class="brand"><img src="/icon.svg" alt="" width="26" height="26"><span>Crosstalk</span></div>
+  <button id="new" class="primary">New chat</button>
+  <button id="open-project">Open project</button>
+  <input id="search" type="search" placeholder="Search chats" aria-label="Search chats" aria-keyshortcuts="Control+K" autocomplete="off" spellcheck="false">
+  <nav id="chat-list" aria-label="All chats"></nav>
+  <section id="limits" aria-label="Plan usage"></section>
+  <div class="bottom">
+    <button id="preferences">Settings</button>
+  </div>
+</aside>
+
+<main>
+  <header id="top">
+    <button class="icon narrow" id="show-chats" aria-label="Show chats" aria-expanded="false"><svg viewBox="0 0 20 20"><path d="M3 5h14M3 10h14M3 15h14"/></svg></button>
+    <div class="where"><h1 id="title">New chat</h1><p id="folder"></p></div>
+    <button id="stop" class="danger" hidden>Stop</button>
+    <button class="icon" id="open-folder" aria-label="Open folder" title="Open folder" hidden><svg viewBox="0 0 20 20"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H8l1.5 1.5h6A1.5 1.5 0 0 1 17 8v6.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z"/></svg></button>
+    <button class="icon" id="options" aria-label="Chat options" title="Chat options" hidden><svg viewBox="0 0 20 20"><path d="M4.5 10h.01M10 10h.01M15.5 10h.01" stroke-width="2.6"/></svg></button>
+    <button class="icon medium" id="show-team" aria-expanded="false" aria-label="Plan and team" title="Plan and team" hidden><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M12 4v12"/></svg></button>
+  </header>
+
+  <div id="error" role="alert" hidden></div>
+
+  <div id="view" role="group" aria-label="What to show" hidden>
+    <button type="button" data-view="me">Only what's for me</button><button type="button" data-view="all">Whole team</button>
+  </div>
+
+  <div id="scroll" tabindex="-1">
+    <section id="start">
+      <h2>What should the team work on?</h2>
+      <label for="new-folder">Folder to work in (optional)</label>
+      <div class="row"><input id="new-folder" placeholder="Leave empty and Crosstalk makes one" spellcheck="false" autocomplete="off"><button type="button" data-pick="new-folder">Choose</button></div>
+      <div id="new-team"></div>
+    </section>
+    <ol id="messages" aria-live="polite" aria-relevant="additions"></ol>
+    <ol id="working" aria-label="Working now"></ol>
+  </div>
+  <button type="button" class="icon" id="latest" aria-label="Go to the latest" title="Go to the latest" hidden><svg viewBox="0 0 20 20"><path d="M10 4v12M5 11l5 5 5-5"/></svg></button>
+
+  <ul id="questions" aria-label="Questions for you" aria-live="polite"></ul>
+  <div id="paused" hidden><span id="why"></span><button id="resume" class="primary">Continue</button></div>
+
+  <form id="composer">
+    <div class="box">
+      <ul id="files" aria-label="Attached files" hidden></ul>
+      <div id="quote" hidden><p></p><button type="button" class="x" aria-label="Remove quote" title="Remove">×</button></div>
+      <div id="suggest" role="listbox" aria-label="Suggestions" hidden></div>
+      <button type="button" class="icon" id="attach" aria-label="Attach files" title="Attach files"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg></button>
+      <input type="file" id="file" multiple hidden>
+      <textarea id="text" rows="1" aria-label="Message to the team" placeholder="Message the team"></textarea>
+      <button class="primary icon" id="send" aria-label="Send" title="Send"><svg viewBox="0 0 20 20"><path d="M10 16V4M5 9l5-5 5 5"/></svg></button>
+    </div>
+  </form>
+</main>
+
+<aside id="team" aria-label="Plan and team" tabindex="-1" hidden>
+  <h2>Plan <small id="progress"></small></h2>
+  <p id="goal" hidden></p>
+  <form id="goal-form" hidden><textarea id="new-goal" rows="4" maxlength="1000" aria-label="Goal"></textarea><div><button class="primary">Save</button><button type="button" id="goal-cancel">Cancel</button></div></form>
+  <button type="button" id="edit-goal" class="plain">Change goal</button>
+  <ol id="tasks"></ol>
+  <h2>Team</h2>
+  <div id="members"></div>
+</aside>
+
+<section id="reader" aria-label="Files" hidden>
+  <div class="tabs" role="tablist" aria-label="Open files"></div>
+  <div class="bar"><span id="reader-path"></span><span id="reader-copy"></span><button type="button" class="icon" id="reader-open" aria-label="Open in its own program" title="Open in its own program"><svg viewBox="0 0 20 20"><path d="M11.5 4H16v4.5M16 4l-7 7M14 12.5V15a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h2.5"/></svg></button></div>
+  <div id="reader-body" tabindex="0"></div>
+</section>
+<button type="button" id="quote-it" hidden>Quote</button>
+
+<p id="note" role="status" hidden></p>
+
+<dialog id="settings" aria-labelledby="settings-title">
+  <form method="dialog">
+    <h2 id="settings-title">Chat options</h2>
+    <label for="edit-title">Name</label>
+    <input id="edit-title" autocomplete="off">
+    <label for="edit-folder">Folder to work in</label>
+    <div class="row"><input id="edit-folder" spellcheck="false" autocomplete="off"><button type="button" data-pick="edit-folder">Choose</button></div>
+    <div><button type="button" id="open-memory">Open project memory</button></div>
+    <div id="edit-team"></div>
+    <label for="edit-check">Check after changes (optional)</label>
+    <input id="edit-check" placeholder="For example: npm test" spellcheck="false" autocomplete="off">
+    <div class="actions">
+      <button type="button" id="delete" class="danger">Delete chat</button>
+      <p class="problem" id="settings-error" role="alert"></p>
+      <button type="button" data-close class="primary">Done</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="viewer" aria-label="Picture"><img alt=""></dialog>
+
+<dialog id="prefs" aria-labelledby="prefs-title">
+  <form method="dialog">
+    <h2 id="prefs-title">Settings</h2>
+    <div class="sections">
+    <nav aria-label="Settings sections">
+      <button type="button" data-pane="pane-general" aria-current="true">General</button>
+      <button type="button" data-pane="pane-appearance">Appearance</button>
+      <button type="button" data-pane="pane-personal">Personal</button>
+      <button type="button" data-pane="pane-team">Team</button>
+      <button type="button" data-pane="pane-skills">Skills</button>
+      <button type="button" data-pane="pane-connectors">Connectors</button>
+      <button type="button" data-pane="pane-limits">Limits</button>
+    </nav>
+    <div class="panes">
+    <section id="pane-general">
+    <h3>How much you hear</h3>
+    <div class="pair"><label for="report">Reports to you are</label>
+      <select id="report"><option value="brief">Short: the result and what you must decide</option><option value="normal">Normal</option><option value="detailed">Detailed: who did what, and why</option></select></div>
+    <div class="pair"><label for="notify">Notify me when</label>
+      <select id="notify"><option value="done">The team is done or needs me</option><option value="reports">Anyone writes to me</option><option value="off">Never</option></select></div>
+    <p class="soft" id="blocked" hidden>Notifications are blocked for Crosstalk. Allow them in your browser's site permissions.</p>
+    </section>
+
+    <section id="pane-appearance" hidden>
+    <div class="pair"><label for="theme">Theme</label>
+      <select id="theme"><option value="">Crosstalk</option><option value="claude">Claude</option><option value="chatgpt">ChatGPT</option></select></div>
+    <div class="pair"><label for="mode">Colour mode</label>
+      <select id="mode"><option value="">Same as the system</option><option value="light">Light</option><option value="dark">Dark</option></select></div>
+    </section>
+
+    <section id="pane-personal" hidden>
+    <h3><label for="instructions">Instructions</label></h3>
+    <textarea id="instructions" rows="12" maxlength="8000"></textarea>
+    <label class="toggle"><span>Memory</span><input type="checkbox" id="memory-on" role="switch"></label>
+    </section>
+
+    <section id="pane-team" hidden>
+    <h3>New chats start with</h3>
+    <div id="default-team"></div>
+    </section>
+
+    <section id="pane-skills" hidden>
+    <h3>Skills</h3>
+    <div id="skills"></div>
+    <p><button type="button" id="skills-folder">Open my skills folder</button></p>
+    </section>
+
+    <section id="pane-connectors" hidden>
+    <h3>Connectors</h3>
+    <div id="connectors"></div>
+    </section>
+
+    <section id="pane-limits" hidden>
+    <h3>Limits</h3>
+    <div class="pair"><label for="keep">Keep this much of every plan for me (percent)</label><input id="keep" type="number" min="0" max="50" required></div>
+    <div class="pair"><label for="reply_limit">Pause after this many AI messages without a finished task</label><input id="reply_limit" type="number" min="3" max="500" required></div>
+    <div class="pair"><label for="memory_limit">Compact an AI's memory when it gets over (thousand tokens)</label><input id="memory_limit" type="number" min="20" max="500" required></div>
+    </section>
+    </div>
+    </div>
+
+    <div class="actions"><p class="problem" id="prefs-error" role="alert"></p><button type="button" data-close class="primary">Done</button></div>
+  </form>
+</dialog>
+</body>
+</html>
