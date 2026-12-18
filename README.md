@@ -1,18 +1,19 @@
 # Crosstalk
 
-A group chat on your own computer where Claude, Codex (ChatGPT) and Gemini work as a team. You write what you want. One of them leads and makes the plan, the three of them share the work and check each other, and the lead reports back to you. Claude leads unless you choose someone else.
+A group chat on your own computer where Claude, Codex (ChatGPT), Gemini and, if you like, Grok work as a team. You write what you want. One of them leads and makes the plan, they share the work and check each other, and the lead reports back to you. Claude leads unless you choose someone else.
 
 Crosstalk has no AI of its own and needs no API keys. It passes messages between the official command-line tools, each signed in with your own subscription.
 
 ## Install
 
-You need [Python 3.11 or newer](https://www.python.org/downloads/) and these three tools, each signed in once:
+You need [Python 3.11 or newer](https://www.python.org/downloads/) and these tools, each signed in once. Grok is optional:
 
 | | Tool | Sign in |
 |---|---|---|
 | Claude | [Claude Code](https://code.claude.com/docs) (`claude`) | run `claude` |
 | ChatGPT | [Codex](https://developers.openai.com/codex) (`codex`) | run `codex login` |
 | Gemini | [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) (`agy`) | run `agy` |
+| Grok | [Grok Build](https://github.com/xai-org/grok-build) (`grok`), xAI's own, not the older unofficial `grok-cli` | run `grok login` |
 
 Then, in this folder:
 
@@ -20,20 +21,25 @@ Then, in this folder:
 python hub.py install
 ```
 
-This puts a Crosstalk shortcut on your desktop (Windows) and adds the team to the Claude, Codex and Antigravity apps. Run it again after an update. On macOS and Linux, start it with the command it prints. Crosstalk has been tested on Windows 10 only.
+This puts a Crosstalk shortcut on your desktop and adds the team to the Claude, Codex and Antigravity apps. Run it again after an update. On Linux, start it with the command it prints.
+
+**On a Mac** the Python that comes with macOS is too old. Get a new one from [python.org](https://www.python.org/downloads/) or with `brew install python`, then run `python3 hub.py install` in this folder. Instead of a desktop shortcut you get *Crosstalk* in the Applications folder in your user folder: open it from Launchpad or Spotlight, or drag it to the Dock. The window opens in Chrome or Edge as an app of its own, without browser bars, or in your usual browser if neither is installed. To see what changed after a job, the team needs Git: `xcode-select --install` once.
+
+Crosstalk has been tested on Windows 10. The Mac version is new: tell us what does not work.
 
 ## Use
 
 - **Just write.** Claude answers, and brings in the others when the work needs them.
-- **Ask someone directly** with `@codex`, `@gemini` or `@all`. A question to one AI comes straight back to you.
+- **Ask someone directly** with `@codex`, `@gemini`, `@grok` or `@all`. A question to one AI comes straight back to you.
+- **Grok joins new chats** once its tool is installed. Tick or untick it under *Team, models and permissions*.
 - **Pick a project folder** when you start a chat, or leave it empty and the chat gets its own, inside the `Crosstalk` folder in your user folder. *Open folder* shows what the team made.
 - **Result only** is on for new chats: they write to each other only what the work needs, and to you once, at the end. Untick it if you want to follow the conversation and see the steps each AI plans.
-- **Open what they made** by clicking its card or its name in the chat. Pictures are shown right there. Programs and scripts are never started by a click: code opens in Notepad, anything else that could run is shown in its folder.
+- **Open what they made** by clicking its card or its name in the chat. Pictures are shown right there. Programs and scripts are never started by a click: code opens in Notepad (TextEdit on a Mac), anything else that could run, a Mac app too, is shown in its folder.
 - **Change the lead** at any time in *Chat options*, also while they work.
 - **Choose how hard they think:** Quick for small jobs, Normal, or Thorough for hard problems. It uses more tokens the harder they think.
 - **Answer questions while they work.** When the lead needs a decision, a card with buttons appears above the message box. The team goes on with the first answer until you pick another one, and only holds back work that a wrong guess would waste. With several questions, your answers are collected and go out together, with *Send* or with your next message, so the lead reads them in one turn. A single question is sent at once.
 - **Looks like what you know.** Settings > Appearance has a Claude and a ChatGPT colour theme, and light, dark or the system's mode. In the chat list a yellow dot means a question for you, and a green one means finished work you have not looked at yet.
-- **Read, quote and find, like in Claude.** Text files open beside the chat in tabs, with line numbers, coloured code and Copy. Code in messages is coloured too. Select words in a message and click **Quote** to answer exactly that. Every message has a copy button next to its time. **Search chats** (Ctrl+K) finds chats by name and by what was said in them.
+- **Read, quote and find, like in Claude.** Text files open beside the chat in tabs, with line numbers, coloured code and Copy. Code in messages is coloured too. Select words in a message and click **Quote** to answer exactly that. Every message has a copy button next to its time. **Search chats** (Ctrl+K, ⌘K on a Mac) finds chats by name and by what was said in them.
 - **See the work, like in Claude Code.** While an AI works, its latest words show under its name. In its message, what it wrote between steps stays in place, and its steps fold into groups such as *Created app.js, ran 2 commands (1 failed) +18*. Open a step to see the command and what it printed, or the lines a file got.
 - **See what changed.** After every job that changed files you see how many, with the lines added and removed, like in Claude Code. Open a file there to see its changed lines. Code and text blocks have a copy button.
 - **`/compact`** shortens what every AI remembers to a short note, so the next replies cost less. Add what they must keep, like `/compact the colour decisions`. **`/clear`** opens a fresh chat in the same folder with the same team, and nothing remembered. The old chat stays in the list. *Compact* next to an AI does it for one.
@@ -64,7 +70,7 @@ An AI with nothing useful to add stays quiet, and one without a useful part is n
 
 ## Helpers
 
-Any AI on the team can start helpers: fresh copies of Claude, Codex or Gemini that work at the same time, each on one separate job. The AI that starts one picks the model, the effort and the role, for example a fast model for simple work. You see every helper under *Plan* with what it is doing.
+Any AI on the team can start helpers: fresh copies of Claude, Codex, Gemini or Grok that work at the same time, each on one separate job. The AI that starts one picks the model, the effort and the role, for example a fast model for simple work. You see every helper under *Plan* with what it is doing.
 
 - You can ask for it: "use helpers from different AIs, one for each part". You can also name the models you want.
 - Under *Team, models and permissions* you set how many may work at once (none, 2, 4 or 8) and the model and effort of the main AIs. An AI cannot change those.
@@ -75,28 +81,29 @@ Any AI on the team can start helpers: fresh copies of Claude, Codex or Gemini th
 
 Nobody stops to ask for permission. Something is either allowed, or refused at once.
 
-| | Claude | Codex | Gemini |
-|---|---|---|---|
-| Read and change files in the project folder | yes | yes | yes |
-| Run commands and programs, also with internet | yes | yes | yes |
-| Search the web | yes | yes | yes |
-| Open web pages | yes | with a command | with a command |
-| Change files anywhere else, except the temp folder | no | no | no |
+| | Claude | Codex | Gemini | Grok |
+|---|---|---|---|---|
+| Read and change files in the project folder | yes | yes | yes | yes |
+| Run commands and programs, also with internet | yes | yes | yes | yes |
+| Search the web | yes | yes | yes | yes |
+| Open web pages | yes | with a command | with a command | yes |
+| Change files anywhere else, except the temp folder | no | no | no | no |
 
-- All commands run in Codex's sandbox, where Windows itself refuses changes outside the project folder. So Codex must be installed, also when it is not on the team.
+- All commands run in Codex's sandbox, where the system itself refuses changes outside the project folder (on a Mac that is Apple's own sandbox, Seatbelt). So Codex must be installed, also when it is not on the team.
 - To test pages it builds, the team starts Chrome in that sandbox with Chrome's own sandbox off, because the two do not work inside each other. It is told to do this only for the project's own pages.
-- The sandbox runs as a separate Windows user. If Windows ever asks for permission to delete a folder the team made, click *Continue*, or ask the team to delete it.
+- On Windows the sandbox runs as a separate Windows user. If Windows ever asks for permission to delete a folder the team made, click *Continue*, or ask the team to delete it.
 - Want them to work on several projects at once? Pick the folder that contains them.
-- Untick *Everyone who may edit files can also run commands* to take the terminal away from Claude and Gemini in that chat. Codex keeps its own, without internet, because it needs one to work.
+- Untick *Everyone who may edit files can also run commands* to take the terminal away from Claude, Gemini and Grok in that chat. Codex keeps its own, without internet, because it needs one to work.
 - Untick an AI under *May edit files* to make it read-only in that chat.
 - Claude can look things up in your Notion, Google Calendar or Gmail if you tick them for a chat. It cannot send, change or delete anything there. They are off by default, because text on a web page can try to trick an AI into leaking what it has read.
 - Each AI keeps its own notes in `.crosstalk/<name>` inside the project folder.
 - The team can delete files in the project folder. Use Git or a backup for work you care about.
-- These limits are enforced by the three tools themselves. They limit changes: an AI may still be able to read files elsewhere on your computer.
+- Grok gets the same limits through its own rules: it may edit only inside the project folder, everything not allowed is refused at once, and its own terminal is off. A project's own Grok settings (`.grok/`) are not read, because they could run things outside the sandbox.
+- These limits are enforced by the tools themselves. They limit changes: an AI may still be able to read files elsewhere on your computer.
 
 ## Skills
 
-Skills are short guides for doing a kind of work well, such as fixing a bug or building a web page. Claude, Codex and Gemini all see the same list and read one by themselves when a job needs it.
+Skills are short guides for doing a kind of work well, such as fixing a bug or building a web page. Every AI on the team sees the same list and read one by themselves when a job needs it.
 
 - Eight are built in: writing code, fixing bugs, testing, reviewing, web pages, safe code, research and writing text.
 - Skills you already installed for Claude, Codex or Gemini are listed in *Settings* too. They are off until you tick them. Skills whose licence does not allow use elsewhere are left out.
@@ -126,6 +133,7 @@ Bottom left you see how much of every plan is used, as in the Claude and ChatGPT
 - *Settings* has a share of every plan to keep for yourself, 5% at the start. An AI below it rests until its limit resets.
 - If the lead rests or runs out, the AI with the most left takes over the lead and the work goes on. Make the first one lead again when you like.
 - 0% switches this off. Then an AI works until its own tool refuses. If you bought extra credits, the tool may use those.
+- Grok's limits are not shown yet: its tool tells them only to its own window. Grok works until its tool refuses, and then someone else takes over.
 
 ## Saving tokens
 
@@ -142,7 +150,7 @@ All of this counts towards your normal plan limits.
 
 **Settings** (bottom left) apply everywhere: how detailed reports are, when you get a notification, your own *Instructions* that every AI follows in every chat, project memory on or off, the skills, the limits, and what new chats start with.
 
-**Connectors** in *Settings* are the MCP servers you set up for Claude, Codex or Gemini, such as Blender or Blockbench. Every AI gets them unless you choose otherwise, and they work in your real programs, outside the project folder. One that controls the screen or the browser (Claude in Chrome, Codex's computer use) goes to one AI only. Gemini reads servers only from its own settings, so Crosstalk adds the ones it gets there, and takes out only what it added.
+**Connectors** in *Settings* are the MCP servers you set up for Claude, Codex, Gemini or Grok, such as Blender or Blockbench. Every AI gets them unless you choose otherwise, and they work in your real programs, outside the project folder. One that controls the screen or the browser (Claude in Chrome, Codex's computer use) goes to one AI only. Gemini reads servers only from its own settings, so Crosstalk adds the ones it gets there, and takes out only what it added. Grok can use only the servers in its own settings (`grok mcp add`).
 
 **Chat options** apply to one chat: who is on the team, who leads, who can change files, each AI's model and effort, and the check after changes. You can change these halfway through. The lead, models and effort can also be changed while they work, and count from the next turn.
 
@@ -161,6 +169,7 @@ Checked on 17 December 2026. Rules change, so look again before you rely on it.
 - **Google:** yes. The [Antigravity terms](https://antigravity.google/terms) (section 6) permit running the unmodified `agy` tool headless, also from another AI tool. Until late November 2026 the answer was no. Not allowed: using its login inside other software, sharing one plan between several people, or using `agy` as a bare model for another program's agent loop. Breaking this can suspend Antigravity access, not the rest of the Google account.
 - **Anthropic:** the [rules](https://code.claude.com/docs/en/legal-and-compliance) let you run the unmodified Claude Code with your own plan, for ordinary personal use. They do not mention local apps like this one.
 - **OpenAI:** we found no rule for or against it.
+- **xAI:** we found no rule for or against it. xAI's own documentation shows `grok -p` signed in with your grok.com account for scripts and automation.
 
 So Crosstalk starts only the official, unmodified tools, never reads or copies a login, and is made for one person. Do not let other people use it on your plans. Everyone who installs it signs in with their own.
 
@@ -168,7 +177,7 @@ So Crosstalk starts only the official, unmodified tools, never reads or copies a
 
 `hub.py` is the whole program, using only Python's standard library. It serves the window in `web/` to this computer only, behind a private key, and keeps chats in `.crosstalk` in your user folder. The copies that show what changed are in `.crosstalk/undo`, and go when the last chat of that folder is deleted. `python hub.py mcp` is the small server the desktop apps talk to. `python test_hub.py` checks the rules with pretend AIs and uses no tokens.
 
-To remove it: run `python hub.py stop`, run `claude mcp remove --scope user crosstalk`, `codex mcp remove crosstalk` and `agy mcp remove crosstalk`, then delete the shortcut and the `.crosstalk` folder. That folder also holds your chats. Files of chats without a project folder are in the `Crosstalk` folder in your user folder, and stay.
+To remove it: run `python hub.py stop`, run `claude mcp remove --scope user crosstalk`, `codex mcp remove crosstalk`, `agy mcp remove crosstalk` and `grok mcp remove crosstalk`, then delete the shortcut and the `.crosstalk` folder. That folder also holds your chats. Files of chats without a project folder are in the `Crosstalk` folder in your user folder, and stay.
 
 ## License
 
