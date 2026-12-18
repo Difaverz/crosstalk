@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Crosstalk: a local group chat where Claude, Codex and Gemini work as a team.
 
-    python hub.py install  put a shortcut on the desktop and connect the desktop apps
+    python hub.py install  put a shortcut on the desktop (on a Mac: Crosstalk.app) and connect the desktop apps
     python hub.py          start the app and open it
     python hub.py serve    start it without opening a window
     python hub.py stop     stop it, unless the team is at work
@@ -14,13 +14,18 @@ import hashlib
 import http.server
 import json
 import os
+import plistlib
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import sqlite3
 import subprocess
 import sys
+if sys.version_info < (3, 11):      # a Mac comes with Python 3.9, which lacks tomllib
+    sys.exit(f"Crosstalk needs Python 3.11 or newer, and this is {sys.version.split()[0]}. Get it from https://www.python.org/downloads/"
+             + (" or with: brew install python" if sys.platform == "darwin" else ""))
 import tempfile
 import threading
 import time
@@ -39,6 +44,7 @@ CHATS = HOME / "chats" if os.environ.get("CROSSTALK_HOME") else Path.home() / "C
 PORT = int(os.environ.get("CROSSTALK_PORT", "4517"))
 URL = f"http://127.0.0.1:{PORT}"
 WIN = os.name == "nt"
+MAC = sys.platform == "darwin"
 
 LEAD = "claude"
 AIS = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini"}
@@ -240,7 +246,7 @@ def key():
 def find_cli(who):
     names = {"claude": "claude", "codex": "codex", "gemini": "agy"}
     spots = {
-        "claude": ["~/.local/bin/claude.exe", "~/.local/bin/claude"],
+        "claude": ["~/.local/bin/claude.exe", "~/.local/bin/claude", "~/.claude/local/claude"],
         "codex": ["~/AppData/Local/Programs/OpenAI/Codex/bin/codex.exe", "~/.local/bin/codex"],
         "gemini": ["~/AppData/Local/agy/bin/agy.exe", "~/.local/bin/agy"],
     }
@@ -248,6 +254,25 @@ def find_cli(who):
         if os.path.exists(os.path.expanduser(spot)):
             return os.path.expanduser(spot)
     return shutil.which(names[who])
+
+
+def full_path():
+    """Started from the Dock or Finder, a Mac app gets only /usr/bin:/bin:/usr/sbin:/sbin, without Homebrew, npm or nvm. So take the
+    PATH the user's own terminal has, and the usual install folders, for us and for every tool we start."""
+    if WIN:
+        return
+    found = []
+    shell = os.environ.get("SHELL") or ("/bin/zsh" if MAC else "/bin/sh")
+    try:
+        p = subprocess.run([shell, "-ilc", 'printf "\n<path>%s</path>" "$PATH"'], capture_output=True, text=True, timeout=15,
+                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+        if m := re.search(r"<path>(.*?)</path>", p.stdout):
+            found = m[1].split(":")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    usual = ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "~/.npm-global/bin", "~/.bun/bin", "~/.volta/bin"]
+    have = os.environ.get("PATH", "").split(os.pathsep)
+    os.environ["PATH"] = os.pathsep.join(dict.fromkeys(x for x in [*have, *found, *map(os.path.expanduser, usual)] if x and os.path.isdir(x)))
 
 
 def codex_prefs():
@@ -1243,6 +1268,12 @@ def chrome():
         exe = Path(base or ".") / "Google/Chrome/Application/chrome.exe"
         if exe.exists():
             return str(exe)
+    for name in ("Google Chrome", "Chromium") if MAC else ():
+        for apps in ("/Applications", os.path.expanduser("~/Applications")):
+            if Path(apps, f"{name}.app/Contents/MacOS", name).exists():
+                return str(Path(apps, f"{name}.app/Contents/MacOS", name))
+    if not WIN and not MAC:
+        return next((x for x in map(shutil.which, ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")) if x), None)
 
 
 def abilities(who, room):
@@ -1259,8 +1290,8 @@ def abilities(who, room):
               "\n- Run and test your own work before you hand it over. Stop programs you started when you are done."
             # Chrome cannot set up its own sandbox inside Codex's, which already limits it to the project folder. Edge does not start at all.
             + (f"\n- To test a page from this project in a real browser, start \"{chrome()}\" with --headless=new --disable-gpu --no-sandbox and a "
-               "--user-data-dir inside .crosstalk/, and drive it with --dump-dom, --screenshot or --remote-debugging-port. Edge does not work "
-               "here. Use this only for the project's own pages, never to open the internet." if chrome() else ""))
+               "--user-data-dir inside .crosstalk/, and drive it with --dump-dom, --screenshot or --remote-debugging-port."
+               + (" Edge does not work here." if WIN else "") + " Use this only for the project's own pages, never to open the internet." if chrome() else ""))
 
 
 def helper_prompt(room, t):
@@ -1731,6 +1762,22 @@ NEVER_SAVED = ".crosstalk/\nnode_modules/\n.venv/\nvenv/\n__pycache__/\n"
 FAILED = "The check failed"
 
 
+GIT = []
+
+
+def git_exe():
+    """Git, if it really works. A Mac has /usr/bin/git even without Git: that one only asks to install Apple's developer tools."""
+    if not GIT:
+        exe = shutil.which("git")
+        if exe and MAC and exe == "/usr/bin/git":
+            try:
+                exe = exe if subprocess.run(["xcode-select", "-p"], capture_output=True, timeout=10).returncode == 0 else None
+            except (OSError, subprocess.TimeoutExpired):
+                exe = None
+        GIT.append(exe)
+    return GIT[0]
+
+
 def undo_store(folder):
     return HOME / "undo" / hashlib.sha256(os.path.normcase(os.path.abspath(folder)).encode()).hexdigest()[:16]
 
@@ -1740,7 +1787,7 @@ def git(folder, *args, give=b"", check=True):
     env = {k: v for k, v in tool_env().items() if not k.upper().startswith("GIT_")} | {
         "GIT_DIR": str(undo_store(folder)), "GIT_WORK_TREE": str(folder), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_LITERAL_PATHSPECS": "1"}
-    return subprocess.run([shutil.which("git"), "-c", "core.autocrlf=false", "-c", "core.longpaths=true", "-c", "core.compression=1", "-c", "gc.auto=0", *args],
+    return subprocess.run([git_exe(), "-c", "core.autocrlf=false", "-c", "core.longpaths=true", "-c", "core.compression=1", "-c", "gc.auto=0", *args],
                           cwd=folder, env=env, input=give, capture_output=True, timeout=120, check=check,
                           creationflags=subprocess.CREATE_NO_WINDOW if WIN else 0).stdout
 
@@ -1804,7 +1851,7 @@ def begin_job(room_id, run):
     with SAVING:
         room = one("SELECT * FROM rooms WHERE id=?", room_id)
         folder = room["folder"]
-        if room["point"] or folder in UNSAVED or not shutil.which("git"):
+        if room["point"] or folder in UNSAVED or not git_exe():
             return
         try:
             q("UPDATE rooms SET point=? WHERE id=?", json.dumps(snapshot(folder) | {"folder": folder}), room_id)
@@ -1863,7 +1910,7 @@ WHO = []                                # who commits, when Git itself does not 
 def identity():
     """The user's own Git name. Without one, their GitHub name, so commits count as theirs on GitHub."""
     if not WHO:
-        if output([shutil.which("git"), "config", "user.name"]).strip() and output([shutil.which("git"), "config", "user.email"]).strip():
+        if output([git_exe(), "config", "user.name"]).strip() and output([git_exe(), "config", "user.email"]).strip():
             WHO.append([])
         else:
             found = output([shutil.which("gh"), "api", "user", "--jq", '.login + " " + (.id|tostring)']).split() if shutil.which("gh") else []
@@ -1874,7 +1921,7 @@ def identity():
 
 def project_git(folder, *args, check=True, tool="git"):
     """The project's own Git (or GitHub's gh), run by the app itself: the AIs' sandbox keeps them out of .git."""
-    p = subprocess.run([shutil.which(tool), *(identity() if tool == "git" else ()), *args], cwd=folder, capture_output=True, text=True,
+    p = subprocess.run([git_exe() if tool == "git" else shutil.which(tool), *(identity() if tool == "git" else ()), *args], cwd=folder, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=300, stdin=subprocess.DEVNULL, env=tool_env(),
                        creationflags=subprocess.CREATE_NO_WINDOW if WIN else 0)
     if check and p.returncode:
@@ -1883,7 +1930,7 @@ def project_git(folder, *args, check=True, tool="git"):
 
 
 def uses_git(folder):
-    return bool(shutil.which("git")) and project_git(folder, "rev-parse", "--is-inside-work-tree", check=False) == "true"
+    return bool(git_exe()) and project_git(folder, "rev-parse", "--is-inside-work-tree", check=False) == "true"
 
 
 def keep_out(folder):
@@ -1911,7 +1958,7 @@ IGNORE = ".env\n.env.*\n*.pem\n*.key\nnode_modules/\n.venv/\nvenv/\n__pycache__/
 def save_online(room):
     """One click: commit what is not saved yet and upload it. A project without GitHub becomes a private repository there."""
     folder = need_room(room)["folder"]
-    if not shutil.which("git"):
+    if not git_exe():
         raise Refused("Git is not installed. Get it from git-scm.com, then try again.")
     if any(r["edits"] and overlaps(r["folder"], folder) for r in RUNS.values()):
         raise Refused("The team is still changing files here. Wait until it is done, then save.")
@@ -2014,7 +2061,7 @@ def need_room(i):
 def check_folder(folder):
     p = Path(os.path.expanduser(str(folder).strip().strip('"')))
     if not p.is_absolute() or not p.is_dir():
-        raise Refused("That folder does not exist. Use a full path, like D:\\Projects\\site.")
+        raise Refused("That folder does not exist. Use a full path, like " + ("D:\\Projects\\site." if WIN else "~/Projects/site."))
     return p.resolve()
 
 
@@ -2215,10 +2262,16 @@ def open_folder(room):
     folder = need_room(room)["folder"]
     if not os.path.isdir(folder):
         raise Refused("That folder no longer exists.")
-    if WIN:
-        os.startfile(folder)
+    launch(folder)
+
+
+def launch(*args):
+    """Open with the program the system picks: a folder in Explorer, Finder or the file manager."""
+    if WIN and len(args) == 1:
+        os.startfile(args[0])
     else:
-        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", folder])
+        subprocess.Popen(["open" if MAC else "xdg-open", *map(str, args)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
 
 
 # What a click opens in its own program. Anything else that is text opens in an editor, and the rest is only shown in its folder: an
@@ -2259,18 +2312,21 @@ def open_file(room, path, show=False):
     if not f:
         raise Refused("That file is no longer in the project folder.")
     kind = f.suffix.lower()
-    if not show and (f.is_dir() or kind in DOCUMENTS or (kind in TEXTS and not WIN)):
-        if WIN:
-            os.startfile(f)
-        else:
-            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(f)])
+    # on a Mac a folder with an extension can be a program (an .app), and "open" would start it
+    folder = f.is_dir() and not (MAC and f.suffix)
+    if not show and (folder or kind in DOCUMENTS or (kind in TEXTS and not WIN and not MAC)):
+        launch(f)
+    elif not show and kind in TEXTS and MAC:
+        launch("-t", f)                             # TextEdit or the user's text editor; "open" alone would run a .command or .py
     elif not show and kind in TEXTS:
         subprocess.Popen([os.path.join(os.environ["SystemRoot"], "System32", "notepad.exe"), str(f)])
     elif WIN:
         subprocess.Popen(f'"{os.environ["SystemRoot"]}\\explorer.exe" /select,"{f}"')
+    elif MAC:
+        launch("-R", f)                             # shown in Finder, selected
     else:
-        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(f.parent)])
-    return "" if show or f.is_dir() or kind in DOCUMENTS | TEXTS else f"Crosstalk does not start programs for you, so it only showed {f.name} in its folder."
+        launch(f.parent)
+    return "" if show or folder or kind in DOCUMENTS | TEXTS else f"Crosstalk does not start programs for you, so it only showed {f.name} in its folder."
 
 
 def open_memory(room):
@@ -2283,10 +2339,7 @@ def open_memory(room):
 
 def skills_folder():
     (HOME / "skills").mkdir(exist_ok=True)
-    if WIN:
-        os.startfile(HOME / "skills")
-    else:
-        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(HOME / "skills")])
+    launch(HOME / "skills")
 
 
 def attach(room, name, data):
@@ -2310,6 +2363,13 @@ def quit_app():
 
 
 def pick_folder():
+    if MAC:                                         # the system's own dialog: Python from Homebrew often comes without tkinter
+        try:
+            p = subprocess.run(["osascript", "-e", "activate", "-e", 'POSIX path of (choose folder with prompt "Choose a folder for this chat")'],
+                               capture_output=True, text=True, encoding="utf-8", timeout=300, stdin=subprocess.DEVNULL)
+            return os.path.normpath(p.stdout.strip()) if p.returncode == 0 and p.stdout.strip() else ""
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
     code = ("import tkinter as t, tkinter.filedialog as f; r=t.Tk(); r.withdraw(); r.attributes('-topmost',1); "
             "import sys; sys.stdout.reconfigure(encoding='utf-8'); print(f.askdirectory(title='Choose a folder for this chat'))")
     try:
@@ -2574,6 +2634,22 @@ def maximize(title="Crosstalk", wait=15):
     return False
 
 
+MAC_BROWSERS = ["Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium", "Arc", "Vivaldi"]
+LINUX_BROWSERS = ["google-chrome", "google-chrome-stable", "microsoft-edge", "microsoft-edge-stable", "chromium", "chromium-browser", "brave-browser"]
+
+
+def app_browser():
+    """A browser that can open the window as an app, without its bars: Chrome, Edge or another one built on Chromium."""
+    if MAC:
+        for name in MAC_BROWSERS:
+            for apps in ("/Applications", os.path.expanduser("~/Applications")):
+                exe = Path(apps, f"{name}.app", "Contents", "MacOS", name)
+                if exe.exists():
+                    return str(exe)
+        return None
+    return next((x for x in map(shutil.which, LINUX_BROWSERS) if x), None)
+
+
 def show():
     link = f"{URL}/?key={key()}"
     if WIN:                                         # its own window, without browser bars
@@ -2583,6 +2659,13 @@ def show():
                 subprocess.Popen([str(edge), f"--app={link}"])
                 threading.Thread(target=maximize, daemon=True).start()
                 return
+    elif exe := app_browser():
+        try:
+            subprocess.Popen([exe, f"--app={link}"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+            return
+        except OSError:
+            pass
     webbrowser.open(link)
 
 
@@ -2658,6 +2741,49 @@ def connect_apps(args):
             print(f"  {name}: not connected. {brief(x, 200)}")
 
 
+def mac_app(app):
+    """Crosstalk.app in ~/Applications, so it starts like any other Mac app. It starts Crosstalk in the background and quits,
+    like the Windows shortcut: closing the window does not stop the team, and the app brings the window back."""
+    bundle = Path.home() / "Applications" / "Crosstalk.app"
+    (bundle / "Contents/MacOS").mkdir(parents=True, exist_ok=True)
+    (bundle / "Contents/Resources").mkdir(exist_ok=True)
+    start = bundle / "Contents/MacOS/Crosstalk"
+    start.write_text("#!/bin/sh\n"
+                     f"cd {shlex.quote(str(app))} || exit 1\n"
+                     f"nohup {shlex.quote(sys.executable)} {shlex.quote(str(app / 'hub.py'))} open "
+                     f">> {shlex.quote(str(HOME / 'crosstalk.log'))} 2>&1 &\n", "utf-8")
+    start.chmod(0o755)
+    icon = mac_icon(app / "web" / "icon.ico", bundle / "Contents/Resources/Crosstalk.icns")
+    plist = {"CFBundleName": "Crosstalk", "CFBundleDisplayName": "Crosstalk", "CFBundleIdentifier": "local.crosstalk",
+             "CFBundleExecutable": "Crosstalk", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0",
+             "LSMinimumSystemVersion": "10.15"} | ({"CFBundleIconFile": "Crosstalk"} if icon else {})
+    (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(plist))
+    # Finder and the Dock keep an old icon until they are told the app changed
+    subprocess.run(["touch", str(bundle)], capture_output=True)
+    lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    if os.path.exists(lsregister):
+        subprocess.run([lsregister, "-f", str(bundle)], capture_output=True, timeout=60)
+    return bundle
+
+
+def mac_icon(ico, icns):
+    """The biggest picture in icon.ico, turned into a Mac icon with the system's own sips."""
+    try:
+        data = ico.read_bytes()
+        entries = [data[6 + 16 * i:22 + 16 * i] for i in range(int.from_bytes(data[4:6], "little"))]
+        best = max(entries, key=lambda e: (e[0] or 256) * (e[1] or 256))
+        size, at = int.from_bytes(best[8:12], "little"), int.from_bytes(best[12:16], "little")
+        png = data[at:at + size]
+        if not png.startswith(b"\x89PNG"):
+            return False
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "icon.png").write_bytes(png)
+            p = subprocess.run(["sips", "-s", "format", "icns", str(Path(tmp, "icon.png")), "--out", str(icns)], capture_output=True, timeout=60)
+        return p.returncode == 0 and icns.exists()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
 def install():
     was = ask_to_quit()
     if was is False:
@@ -2678,6 +2804,11 @@ def install():
             **os.environ, "CT_EXE": str(windowless if windowless.exists() else sys.executable), "CT_HUB": str(app / "hub.py"),
             "CT_DIR": str(app), "CT_ICON": str(app / "web" / "icon.ico")})
         print(f"Shortcut: {p.stdout.strip()}" if p.returncode == 0 else f"No shortcut: {brief(p.stderr, 200)}")
+    elif MAC:
+        try:
+            print(f"App: {mac_app(app)}. Open it from Launchpad or Spotlight, or drag it to the Dock.")
+        except (OSError, subprocess.SubprocessError) as x:
+            print(f"No app: {brief(x, 200)}. Start it with: {sys.executable} {app / 'hub.py'}")
     else:
         print(f"Start it with: {sys.executable} {app / 'hub.py'}")
     print("Desktop apps:")
@@ -2716,7 +2847,8 @@ TOOLS = [
 
 
 RUN_TOOL = {"name": "run_command", "description":
-    "Run one command line in the project folder and return its output. On Windows it is a cmd.exe line, so && and > work. It can use "
+    "Run one command line in the project folder and return its output. " + ("It is a cmd.exe line" if WIN else "It is an sh line")
+    + ", so && and > work. It can use "
     "the internet and can change files only in the project folder. It is stopped after 15 minutes.",
     "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}
 
@@ -2842,6 +2974,7 @@ def mcp(app):
 
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "open"
+    full_path()
     if mode == "mcp":
         mcp(sys.argv[2] if len(sys.argv) > 2 else "App")
     elif mode == "install":

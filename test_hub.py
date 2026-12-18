@@ -1,5 +1,6 @@
 """Checks the rules of the chat with pretend AIs, so it costs no tokens. Run: python test_hub.py"""
 import json
+import re
 import os
 import shutil
 import sys
@@ -625,6 +626,7 @@ def plan(who, left, reset=0, only="", name="5-hour"):
 
 def test_the_lead_changes_when_its_plan_is_used_up():
     hub.save_preferences({"keep": 5})
+    found, hub.find_cli = hub.find_cli, lambda who: who      # only someone whose tool is installed can take over
     try:
         plan("claude", 3), plan("codex", 60), plan("gemini", 90)
         room = play({"gemini": ["TASK @codex: build", "Report."], "codex": ["built\nDONE #1"]}, "make tea")
@@ -650,6 +652,7 @@ def test_the_lead_changes_when_its_plan_is_used_up():
         hub.LIMITS["gemini"] = [{"name": "weekly", "left": 2, "reset": 0, "only": "^(?!claude)"}, {"name": "weekly", "left": 80, "reset": 0, "only": "^claude"}]
         assert hub.resting("gemini", "") and not hub.resting("gemini", "claude-opus"), "each group of models has its own limit"
     finally:
+        hub.find_cli = found
         hub.LIMITS.update({w: [] for w in hub.AIS})
 
 
@@ -703,6 +706,41 @@ def test_files_become_cards():
     if hub.WIN:
         assert [p.name for p in opened] == ["my report.pdf"], "a program an AI made never starts with a click"
         assert "explorer.exe" in shown[0] and "run.exe" in shown[0] and "notepad.exe" in shown[1]
+
+
+def test_a_mac_never_starts_what_an_ai_made():
+    room = hub.new_room("t")
+    folder = Path(hub.need_room(room)["folder"])
+    (folder / "Tool.app" / "Contents").mkdir(parents=True)
+    (folder / "site").mkdir()
+    for name in ("report.pdf", "go.command", "app.py", "notes.md"):
+        (folder / name).write_text("x")
+    shown, real = [], (hub.WIN, hub.MAC, hub.subprocess.Popen)
+    hub.WIN, hub.MAC, hub.subprocess.Popen = False, True, lambda a, **k: shown.append(a)
+    try:
+        said = {name: hub.open_file(room, name) for name in ("report.pdf", "go.command", "app.py", "notes.md", "Tool.app", "site")}
+    finally:
+        hub.WIN, hub.MAC, hub.subprocess.Popen = real
+    got = [[Path(x).name if "/" in x else x for x in a] for a in shown]
+    assert got == [["open", "report.pdf"], ["open", "-R", "go.command"], ["open", "-t", "app.py"], ["open", "-t", "notes.md"],
+                   ["open", "-R", "Tool.app"], ["open", "site"]], got
+    assert "does not start programs" in said["go.command"] and "does not start programs" in said["Tool.app"] and said["site"] == ""
+
+
+def test_mac_app():
+    real = Path.home
+    Path.home = lambda: Path(hub.HOME)
+    try:
+        app = Path(hub.HOME) / "app"
+        (app / "web").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(Path(__file__).parent / "web" / "icon.ico", app / "web" / "icon.ico")
+        bundle = hub.mac_app(app)
+    finally:
+        Path.home = real
+    start = (bundle / "Contents/MacOS/Crosstalk").read_text()
+    assert os.access(bundle / "Contents/MacOS/Crosstalk", os.X_OK) and start.startswith("#!/bin/sh") and re.search(r"hub\.py'? open", start) and start.rstrip().endswith("&")
+    info = hub.plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+    assert info["CFBundleExecutable"] == "Crosstalk" and info["CFBundlePackageType"] == "APPL"
 
 
 def test_skills():

@@ -20,7 +20,11 @@ Then, in this folder:
 python hub.py install
 ```
 
-This puts a Crosstalk shortcut on your desktop (Windows) and adds the team to the Claude, Codex and Antigravity apps. Run it again after an update. On macOS and Linux, start it with the command it prints. Crosstalk has been tested on Windows 10 only.
+This puts a Crosstalk shortcut on your desktop and adds the team to the Claude, Codex and Antigravity apps. Run it again after an update. On Linux, start it with the command it prints.
+
+**On a Mac** the Python that comes with macOS is too old. Get a new one from [python.org](https://www.python.org/downloads/) or with `brew install python`, then run `python3 hub.py install` in this folder. Instead of a desktop shortcut you get *Crosstalk* in the Applications folder in your user folder: open it from Launchpad or Spotlight, or drag it to the Dock. The window opens in Chrome or Edge as an app of its own, without browser bars, or in your usual browser if neither is installed. To see what changed after a job, the team needs Git: `xcode-select --install` once.
+
+Crosstalk has been tested on Windows 10. The Mac version is new: tell us what does not work.
 
 ## Use
 
@@ -28,12 +32,12 @@ This puts a Crosstalk shortcut on your desktop (Windows) and adds the team to th
 - **Ask someone directly** with `@codex`, `@gemini` or `@all`. A question to one AI comes straight back to you.
 - **Pick a project folder** when you start a chat, or leave it empty and the chat gets its own, inside the `Crosstalk` folder in your user folder. *Open folder* shows what the team made.
 - **Result only** is on for new chats: they write to each other only what the work needs, and to you once, at the end. Untick it if you want to follow the conversation and see the steps each AI plans.
-- **Open what they made** by clicking its card or its name in the chat. Pictures are shown right there. Programs and scripts are never started by a click: code opens in Notepad, anything else that could run is shown in its folder.
+- **Open what they made** by clicking its card or its name in the chat. Pictures are shown right there. Programs and scripts are never started by a click: code opens in Notepad (TextEdit on a Mac), anything else that could run, a Mac app too, is shown in its folder.
 - **Change the lead** at any time in *Chat options*, also while they work.
 - **Choose how hard they think:** Quick for small jobs, Normal, or Thorough for hard problems. It uses more tokens the harder they think.
 - **Answer questions while they work.** When the lead needs a decision, a card with buttons appears above the message box. The team goes on with the first answer until you pick another one, and only holds back work that a wrong guess would waste. With several questions, your answers are collected and go out together, with *Send* or with your next message, so the lead reads them in one turn. A single question is sent at once.
 - **Looks like what you know.** Settings > Appearance has a Claude and a ChatGPT colour theme, and light, dark or the system's mode. In the chat list a yellow dot means a question for you, and a green one means finished work you have not looked at yet.
-- **Read, quote and find, like in Claude.** Text files open beside the chat in tabs, with line numbers, coloured code and Copy. Code in messages is coloured too. Select words in a message and click **Quote** to answer exactly that. Every message has a copy button next to its time. **Search chats** (Ctrl+K) finds chats by name and by what was said in them.
+- **Read, quote and find, like in Claude.** Text files open beside the chat in tabs, with line numbers, coloured code and Copy. Code in messages is coloured too. Select words in a message and click **Quote** to answer exactly that. Every message has a copy button next to its time. **Search chats** (Ctrl+K, ⌘K on a Mac) finds chats by name and by what was said in them.
 - **See the work, like in Claude Code.** While an AI works, its latest words show under its name. In its message, what it wrote between steps stays in place, and its steps fold into groups such as *Created app.js, ran 2 commands (1 failed) +18*. Open a step to see the command and what it printed, or the lines a file got.
 - **See what changed.** After every job that changed files you see how many, with the lines added and removed, like in Claude Code. Open a file there to see its changed lines. Code and text blocks have a copy button.
 - **`/compact`** shortens what every AI remembers to a short note, so the next replies cost less. Add what they must keep, like `/compact the colour decisions`. **`/clear`** opens a fresh chat in the same folder with the same team, and nothing remembered. The old chat stays in the list. *Compact* next to an AI does it for one.
@@ -83,9 +87,9 @@ Nobody stops to ask for permission. Something is either allowed, or refused at o
 | Open web pages | yes | with a command | with a command |
 | Change files anywhere else, except the temp folder | no | no | no |
 
-- All commands run in Codex's sandbox, where Windows itself refuses changes outside the project folder. So Codex must be installed, also when it is not on the team.
+- All commands run in Codex's sandbox, where the system itself refuses changes outside the project folder (on a Mac that is Apple's own sandbox, Seatbelt). So Codex must be installed, also when it is not on the team.
 - To test pages it builds, the team starts Chrome in that sandbox with Chrome's own sandbox off, because the two do not work inside each other. It is told to do this only for the project's own pages.
-- The sandbox runs as a separate Windows user. If Windows ever asks for permission to delete a folder the team made, click *Continue*, or ask the team to delete it.
+- On Windows the sandbox runs as a separate Windows user. If Windows ever asks for permission to delete a folder the team made, click *Continue*, or ask the team to delete it.
 - Want them to work on several projects at once? Pick the folder that contains them.
 - Untick *Everyone who may edit files can also run commands* to take the terminal away from Claude and Gemini in that chat. Codex keeps its own, without internet, because it needs one to work.
 - Untick an AI under *May edit files* to make it read-only in that chat.
