@@ -1,9 +1,11 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const AI = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
+const AI = { claude: "Claude", codex: "Codex", gemini: "Gemini", grok: "Grok" };
 const PACES = { quick: ["Quick", "Small jobs, light on your limits"], normal: ["Normal", "Most work"], thorough: ["Thorough", "Hard problems, heavy on your limits"] };
 const EFFORTS = { "": "Team setting", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Maximum", ultra: "Ultra" };
-const LANES = ["you", ...Object.keys(AI)];
+let LANES = [];
+// Grok gets a lane only where it is installed or already in a chat: most people have the first three
+const lanesFor = s => ["you", ...Object.keys(AI).filter(k => k !== "grok" || s.installed?.[k] || s.rooms.some(r => r.crew.includes(k)))];
 
 // The look is kept in this browser, and set before anything is drawn
 const look = () => Object.assign(document.documentElement.dataset, { theme: localStorage.theme || "", mode: localStorage.mode || "" });
@@ -170,6 +172,8 @@ function note(words) {
 }
 
 function render() {
+  const wanted = lanesFor(state);
+  if (wanted.join() !== LANES.join()) { LANES = wanted; document.documentElement.style.setProperty("--lanes", LANES.length); }
   if (changed("models", [state.models, state.default_models])) for (const f of [newTeam, editTeam, defaultTeam]) f?.models();
   if (changed("limits", [state.limits, state.preferences.keep, new Date().toDateString()])) $("limits").replaceChildren(...plans());
   const now = state.rooms.find(r => r.id === room);
@@ -703,7 +707,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) { do
 
 /* ---------- a small, safe subset of Markdown ---------- */
 
-const ALIAS = { chatgpt: "codex", gpt: "codex" };
+const ALIAS = { chatgpt: "codex", gpt: "codex", xai: "grok" };
 
 function inline(text) {
   const out = [], rule = /`([^`\n]+)`|\*\*(.+?)\*\*|!?\[([^\]\n]*)\]\(<?([^)\n>]+)>?\)|(https?:\/\/[^\s<>)\]]+[^\s<>)\].,;:!?])|(?<![\w@./-])@(\w+)/g;

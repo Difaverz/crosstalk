@@ -4,7 +4,7 @@
   --soft: light-dark(#59626a, #a4aeb6); --line: light-dark(#d9dee2, #333a40); --hover: light-dark(#e7ebed, #2a3036);
   --button: light-dark(#14171a, #eef1f3); --on-button: light-dark(#ffffff, #14171a); --danger: light-dark(#b3261e, #ff8a80); --code: light-dark(#f3f5f6, #22272c);
   --plus: light-dark(#1a7f37, #3fb950); --ask: light-dark(#d4a017, #f2c94c);
-  --you: var(--ink); --claude: light-dark(#b64f2c, #f0906c); --codex: light-dark(#0b7a5b, #45c79f); --gemini: light-dark(#2360d8, #7ba8ff); --system: var(--soft);
+  --you: var(--ink); --claude: light-dark(#b64f2c, #f0906c); --codex: light-dark(#0b7a5b, #45c79f); --gemini: light-dark(#2360d8, #7ba8ff); --grok: light-dark(#7a3fc0, #b991f5); --system: var(--soft);
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
   --r: 8px; --out: cubic-bezier(.2, .8, .3, 1);
   --lane: 16px;
@@ -61,7 +61,7 @@ input[type=checkbox] { width: 18px; height: 18px; margin: 0; accent-color: var(-
 
 /* who is who */
 .you { --c: var(--you); --x: 0; } .claude { --c: var(--claude); --x: 1; } .codex { --c: var(--codex); --x: 2; }
-.gemini { --c: var(--gemini); --x: 3; } .system { --c: var(--system); }
+.gemini { --c: var(--gemini); --x: 3; } .grok { --c: var(--grok); --x: 4; } .system { --c: var(--system); }
 .name { color: var(--c); font-weight: 600; }
 
 /* chats */
@@ -115,8 +115,8 @@ ol { list-style: none; padding: 0; }
 @keyframes late { from, 60% { opacity: 0; } }
 
 /* each message sits on its sender's lane; a wire runs to everyone it wakes */
-.msg { position: relative; padding: var(--s3) 0 var(--s3) calc(var(--lane) * 4 + var(--s3)); }
-.lanes { position: absolute; inset: 0 auto 0 0; width: calc(var(--lane) * 4); }
+.msg { position: relative; padding: var(--s3) 0 var(--s3) calc(var(--lane) * var(--lanes, 4) + var(--s3)); }
+.lanes { position: absolute; inset: 0 auto 0 0; width: calc(var(--lane) * var(--lanes, 4)); }
 .lanes > * { position: absolute; left: calc(var(--lane) * var(--x) + 7px); }
 .lane { top: 0; bottom: 0; width: 2px; background: var(--c); opacity: .22; }
 .dot { top: 17px; width: 12px; height: 12px; margin-left: -5px; border-radius: 50%; background: var(--c); }

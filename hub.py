@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Crosstalk: a local group chat where Claude, Codex and Gemini work as a team.
+"""Crosstalk: a local group chat where Claude, Codex, Gemini and Grok work as a team.
 
     python hub.py install  put a shortcut on the desktop (on a Mac: Crosstalk.app) and connect the desktop apps
     python hub.py          start the app and open it
@@ -47,8 +47,9 @@ WIN = os.name == "nt"
 MAC = sys.platform == "darwin"
 
 LEAD = "claude"
-AIS = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini"}
-ALIASES = {"chatgpt": "codex", "gpt": "codex", "openai": "codex", "antigravity": "gemini", "agy": "gemini"}
+AIS = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini", "grok": "Grok"}
+ALIASES = {"chatgpt": "codex", "gpt": "codex", "openai": "codex", "antigravity": "gemini", "agy": "gemini", "xai": "grok"}
+EXTRA = {"grok"}            # on new chats only where its tool is installed: most people have the first three
 
 # What Claude may look up through the user's claude.ai connectors, when a chat allows it. Reading only: nothing here sends,
 # changes or deletes.
@@ -181,7 +182,7 @@ TEAM = """Every teammate you bring in first reads the chat and the files, which 
 
 def team_options(a, now):
     """Check the team part of a request. Anything left out keeps its present value."""
-    now = {"lead": LEAD, "crew": list(AIS), "pace": "normal", "models": {}, "efforts": {}, "helpers": 4, "quiet": True} | now
+    now = {"lead": LEAD, "crew": [w for w in AIS if w not in EXTRA or find_cli(w)], "pace": "normal", "models": {}, "efforts": {}, "helpers": 4, "quiet": True} | now
     out = {"crew": [w for w in AIS if w in a.get("crew", now["crew"])], "lead": a.get("lead", now["lead"]),
            "pace": a.get("pace", now["pace"]), "helpers": a.get("helpers", now["helpers"]), "quiet": a.get("quiet", now["quiet"]) is True,
            "models": {w: m for w, m in a.get("models", now["models"]).items() if w in AIS and m},
@@ -241,14 +242,15 @@ def key():
     return f.read_text("utf-8").strip()
 
 
-# ---------------------------------------------------------------- the three command-line tools
+# ---------------------------------------------------------------- the command-line tools
 
 def find_cli(who):
-    names = {"claude": "claude", "codex": "codex", "gemini": "agy"}
+    names = {"claude": "claude", "codex": "codex", "gemini": "agy", "grok": "grok"}
     spots = {
         "claude": ["~/.local/bin/claude.exe", "~/.local/bin/claude", "~/.claude/local/claude"],
         "codex": ["~/AppData/Local/Programs/OpenAI/Codex/bin/codex.exe", "~/.local/bin/codex"],
         "gemini": ["~/AppData/Local/agy/bin/agy.exe", "~/.local/bin/agy"],
+        "grok": ["~/.grok/bin/grok.exe", "~/.grok/bin/grok"],     # xAI's own installer; an unrelated "grok" on the PATH comes after
     }
     for spot in spots[who]:
         if os.path.exists(os.path.expanduser(spot)):
@@ -288,14 +290,15 @@ def codex_prefs():
 
 
 # What each tool offers this user, asked from the tool itself: [id, name, efforts, what it is for]
-MODELS = {"claude": [[m, m.capitalize(), list(EFFORTS[1:6]), ""] for m in ("haiku", "sonnet", "opus")], "codex": [], "gemini": []}
+MODELS = {"claude": [[m, m.capitalize(), list(EFFORTS[1:6]), ""] for m in ("haiku", "sonnet", "opus")], "codex": [], "gemini": [], "grok": []}
 DEFAULT = dict.fromkeys(AIS, "")        # the name of the model a tool takes when nothing is chosen
 LIMITS = {w: [] for w in AIS}           # {"name", "left" in percent, "reset", "only": which models it counts for}
 ASKED = {}                              # who -> when we last asked
 
 
 def tool_env():
-    return {k: v for k, v in os.environ.items() if not k.upper().startswith(("CLAUDE", "ANTHROPIC", "CROSSTALK"))} | {"CROSSTALK_MEMBER": "1"}
+    return {k: v for k, v in os.environ.items() if not k.upper().startswith(("CLAUDE", "ANTHROPIC", "CROSSTALK"))} | {
+        "CROSSTALK_MEMBER": "1", "GROK_DISABLE_AUTOUPDATER": "1"}
 
 
 def output(args):
@@ -386,6 +389,15 @@ def look_up(who):
         windows = [w for w in (got[2]["rateLimits"].get(k) for k in ("primary", "secondary")) if w]
         LIMITS[who] = [{"name": {300: "5-hour", 10080: "weekly"}.get(w.get("windowDurationMins"), f"{(w.get('windowDurationMins') or 0) // 60}-hour"),
                         "left": max(100 - round(w["usedPercent"]), 0), "reset": w.get("resetsAt") or 0, "only": ""} for w in windows]
+    elif who == "grok":
+        text = output([exe, "models"])
+        if LOGGED_OUT.search(text) and not re.search(r"^\W*grok-", text, re.M):
+            raise RuntimeError("logged out")
+        found = list(dict.fromkeys(re.findall(r"^[\s*>•-]*(grok-[\w.\-]+)", text, re.M)))
+        if found:
+            # ponytail: the efforts each model takes are not listed; these three are the ones every reasoning model has
+            MODELS[who] = [[m, m.replace("grok-", "Grok ").replace("-", " "), list(EFFORTS[1:4]), ""] for m in found]
+        # ponytail: "grok usage" answers only through its background service, so its plan limits are not shown yet
     else:
         found = {}                                  # listed once per effort, like "name-high<tab>Name (High)"
         for slug, name in re.findall(r"^(\S+)\t(.+?)\s*$", output([exe, "models"]), re.M):
@@ -547,7 +559,7 @@ def box_env(folder):
 # ---------------------------------------------------------------- the user's own MCP servers, such as Blender or Blockbench
 
 MCP_FILES = {"claude": Path.home() / ".claude.json", "codex": Path.home() / ".codex/config.toml",
-             "gemini": Path.home() / ".gemini/config/mcp_config.json"}
+             "gemini": Path.home() / ".gemini/config/mcp_config.json", "grok": Path.home() / ".grok/config.toml"}
 SCREEN = re.compile(r"computer|chrome|browser|playwright|puppeteer|desktop|screen|node_repl|cua", re.I)
 CHROME = "Claude in Chrome"             # Claude's own way into the user's Chrome; not a server in a file
 GEMINI_MCP = threading.Lock()
@@ -561,13 +573,13 @@ def given_to_gemini():
 
 
 def servers():
-    """The MCP servers set up for any of the three, by name: how to start it, and who had it. Crosstalk's own is left out,
+    """The MCP servers set up for any of the AIs, by name: how to start it, and who had it. Crosstalk's own is left out,
     and so are the ones Crosstalk wrote into Gemini's file itself."""
     found, ours = {}, given_to_gemini()
     for who, f in MCP_FILES.items():
         try:
             text = f.read_text("utf-8")
-            listed = (tomllib.loads(text).get("mcp_servers") if who == "codex" else json.loads(text).get("mcpServers")) or {}
+            listed = (tomllib.loads(text).get("mcp_servers") if f.suffix == ".toml" else json.loads(text).get("mcpServers")) or {}
         except (OSError, ValueError, AttributeError):
             continue
         for name, spec in listed.items():
@@ -589,7 +601,7 @@ def connectors():
     chosen, out = settings().get("mcp") or {}, []
     for name, x in sorted(servers().items(), key=lambda kv: kv[0].lower()):
         screen = bool(SCREEN.search(name))
-        can = x["has"] if name == CHROME else list(AIS)
+        can = x["has"] if name == CHROME else [w for w in AIS if w != "grok" or "grok" in x["has"]]
         choices = (can if screen else ["everyone", *can]) + ["off"]
         out.append({"name": name, "spec": x["spec"], "screen": screen, "choices": choices,
                     "who": chosen.get(name) if chosen.get(name) in choices else x["has"][0] if screen else "everyone"})
@@ -597,7 +609,7 @@ def connectors():
 
 
 def given(who):
-    return [c for c in connectors() if c["who"] in (who, "everyone")]
+    return [c for c in connectors() if c["who"] == who or c["who"] == "everyone" and who in c["choices"]]
 
 
 def connected(who):
@@ -695,6 +707,22 @@ def command(who, exe, session, prompt, edits, lookup=(), model="", effort="", fo
         for k, v in prefs.items():
             args += ["-c", f"{k}={json.dumps(v)}"]
         return args + ([session] if session else []) + ["-"], prompt
+    if who == "grok":
+        # Only what is listed here runs; anything else is refused at once, never asked. Its own terminal stays off, like Claude's.
+        # No --trust: a project's own Grok settings, hooks and servers could run outside the sandbox, so they stay unread.
+        allow = ["WebFetch", "WebSearch"] + ([f"Edit({Path(folder).as_posix()}/**)", f"Write({Path(folder).as_posix()}/**)"] if edits and folder else [])
+        allow += ["MCPTool(crosstalk__run_command)"] if run else []
+        allow += [f"MCPTool({c['name']}__*)" for c in mcps if c["spec"]] + [t for t in extra if "(" in t]
+        args = [exe, "--output-format", "streaming-messages-json", "--permission-mode", "dontAsk", "--no-auto-update", "--verbatim",
+                "--disallowed-tools", "run_terminal_cmd,Agent", "--deny", "Bash"]
+        for rule in allow:
+            args += ["--allow", rule]
+        if folder:
+            args += ["--cwd", folder]
+        args += (["--model", model] if model else []) + (["--effort", effort] if effort else [])
+        # the prompt goes in a file: it can be longer than a Windows command line, and stdin is only read by newer versions
+        args += (["--resume", session] if session else []) + ["--prompt-file", prompt_file(prompt)]
+        return args, ""
     # gemini: never --mode accept-edits, it writes outside the chosen folder
     deny = ["command(*)"] + ([] if edits else ["write_file(*)"])
     if edits and folder:                            # without this rule it can only write in the temp folder
@@ -712,8 +740,8 @@ def command(who, exe, session, prompt, edits, lookup=(), model="", effort="", fo
 
 
 GET = {"claude": "https://code.claude.com/docs/en/setup", "codex": "https://developers.openai.com/codex/cli",
-       "gemini": "https://antigravity.google/docs/getting-started?tab=cli"}
-SIGN_IN = {"claude": "claude", "codex": "codex login", "gemini": "agy"}
+       "gemini": "https://antigravity.google/docs/getting-started?tab=cli", "grok": "https://github.com/xai-org/grok-build"}
+SIGN_IN = {"claude": "claude", "codex": "codex login", "gemini": "agy", "grok": "grok login"}
 LOGGED_OUT = re.compile(r"log ?in|logged out|sign ?in|authenticat|unauthori[sz]ed|credential|oauth|401", re.I)
 SIGNED_OUT = set()
 
@@ -723,6 +751,15 @@ MISSING = "its command-line tool is not installed"
 
 # the plan is used up, not just a busy server
 USED_UP = re.compile(r"(usage|rate|session|weekly|hour|plan|spend\w*) limit|hit your limit|quota|out of credits|resource.?exhausted|\b429\b|for yourself", re.I)
+
+
+def prompt_file(prompt):
+    """A file for one prompt, which invoke() deletes when the turn is over."""
+    (HOME / "prompts").mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=HOME / "prompts", suffix=".md")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(prompt)
+    return name
 
 
 def explain(who, error):
@@ -945,7 +982,30 @@ def parse_gemini(ev, r):
             r["error"] = f"it tried something this chat does not allow ({names})"
 
 
-PARSE = {"claude": parse_claude, "codex": parse_codex, "gemini": parse_gemini}
+# Grok's own tools, by the name Claude has for the same thing
+GROK_TOOLS = {"read_file": "Read", "search_replace": "Edit", "write_file": "Write", "list_dir": "Glob", "grep": "Grep",
+              "web_search": "WebSearch", "web_fetch": "WebFetch"}
+
+
+def parse_grok(ev, r):
+    """Grok writes the same stream as Claude (streaming-messages-json), with its own tool names. MCP tools are server__tool."""
+    if ev.get("type") == "error":
+        r["error"] = str(ev.get("message") or "unknown error")
+        return
+    if ev.get("type") == "assistant":
+        for part in ev["message"].get("content", []):
+            if part.get("type") == "server_tool_use":       # its web search, answered in the same message
+                part.update(type="tool_use", name="WebSearch")
+            if part.get("type") == "tool_use":
+                name, i = str(part.get("name", "")), part.get("input") if isinstance(part.get("input"), dict) else {}
+                part["name"] = GROK_TOOLS.get(name) or (f"mcp__{name}" if "__" in name else name)
+                i.setdefault("file_path", i.get("target_file") or i.get("path") or "")
+                i.setdefault("content", i.get("contents", ""))
+                part["input"] = i
+    parse_claude(ev, r)
+
+
+PARSE = {"claude": parse_claude, "codex": parse_codex, "gemini": parse_gemini, "grok": parse_grok}
 
 
 def invoke(who, session, prompt, folder, edits, raw="", lookup=(), model="", effort="",
@@ -961,8 +1021,18 @@ def invoke(who, session, prompt, folder, edits, raw="", lookup=(), model="", eff
     env = tool_env()                                # marked as a member: the team itself must not open more teams
     if run and edits and who == "codex":
         env |= box_env(folder)
-    if run and edits and who == "gemini":
+    if run and edits and who in ("gemini", "grok"):
         env["CROSSTALK_RUN_IN"] = folder
+    if who == "grok":                               # the servers this chat gives it, not the ones it finds in Claude's or Cursor's settings
+        env |= {"GROK_CLAUDE_MCPS_ENABLED": "0", "GROK_CURSOR_MCPS_ENABLED": "0"}
+    try:
+        return run_turn(who, args, stdin, folder, env, r, on_start)
+    finally:
+        if "--prompt-file" in args:
+            Path(args[args.index("--prompt-file") + 1]).unlink(missing_ok=True)
+
+
+def run_turn(who, args, stdin, folder, env, r, on_start):
     with tempfile.TemporaryFile() as err:
         try:
             p = subprocess.Popen(args, cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
@@ -1057,7 +1127,7 @@ def display(sender, helper=0):
 FILE = re.compile(r"^[\s>*-]*FILE\W*:[ \t`*\"]*(.+?)[`*\"]*[ \t]*$", re.M)
 NAMED = re.compile(r"(!?)\[[^\]\n]*\]\(<?([^)\n>]+)>?\)|`([^`\n]{1,200})`")       # a link, a picture or `a name`
 MEDIA = {"claude": "looks at pictures", "codex": "looks at pictures and makes images",
-         "gemini": "looks at pictures, watches videos, listens to audio and makes images"}
+         "gemini": "looks at pictures, watches videos, listens to audio and makes images", "grok": "looks at pictures"}
 SEES = {}                 # who -> model -> what it takes in, where the tool says so (Codex)
 
 
@@ -2721,11 +2791,14 @@ def ask_to_quit():
 
 
 def connect_apps(args):
-    """Add Crosstalk to Claude, Codex and Antigravity through each tool's own command, so their settings stay valid."""
+    """Add Crosstalk to Claude, Codex, Antigravity and Grok through each tool's own command, so their settings stay valid."""
     how = {"claude": lambda exe: ([exe, "mcp", "remove", "--scope", "user", "crosstalk"],
                                   [exe, "mcp", "add", "--scope", "user", "crosstalk", "--", *args, "Claude"]),
            "codex": lambda exe: ([exe, "mcp", "remove", "crosstalk"], [exe, "mcp", "add", "crosstalk", "--", *args, "Codex"]),
-           "gemini": lambda exe: ([exe, "mcp", "remove", "crosstalk"], [exe, "mcp", "add", "crosstalk", "--", *args, "Antigravity"])}
+           "gemini": lambda exe: ([exe, "mcp", "remove", "crosstalk"], [exe, "mcp", "add", "crosstalk", "--", *args, "Antigravity"]),
+           # Grok fills in ${...} when it starts the server, so a teammate's terminal knows its folder however Grok passes its environment
+           "grok": lambda exe: ([exe, "mcp", "remove", "crosstalk"], [exe, "mcp", "add", "crosstalk", "-e", "CROSSTALK_MEMBER=${CROSSTALK_MEMBER:-}",
+                                                                      "-e", "CROSSTALK_RUN_IN=${CROSSTALK_RUN_IN:-}", "--", *args, "Grok"])}
     for who, name in AIS.items():
         exe = find_cli(who)
         if not exe:
@@ -2823,15 +2896,15 @@ def install():
             if running():
                 print("Crosstalk is running again with the new version.")
                 break
-    print("Done. Restart the Claude, Codex and Antigravity apps once, so they notice the team tools.")
+    print("Done. Restart the Claude, Codex and Antigravity apps and Grok once, so they notice the team tools.")
 
 
 # ---------------------------------------------------------------- MCP, so the desktop apps can join in
 
 TOOLS = [
     {"name": "team_send", "description":
-        "Post a message in a Crosstalk team chat, where Claude (lead), Codex and Gemini work together. Mention @claude, "
-        "@codex, @gemini or @all to choose who answers; with no mention the lead takes it and involves the others as needed. "
+        "Post a message in a Crosstalk team chat, where Claude (lead), Codex, Gemini and Grok work together. Mention @claude, "
+        "@codex, @gemini, @grok or @all to choose who answers; with no mention the lead takes it and involves the others as needed. "
         "Leave out chat to start a new one. Returns at once; call team_wait for the answers.",
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string"}, "chat": {"type": "integer", "description": "Chat id from team_chats or an earlier team_send."}},
@@ -2899,7 +2972,7 @@ def api(path, body=None, app="App", timeout=40):
 
 
 def call_tool(name, a, app):
-    if "CROSSTALK_MEMBER" in os.environ:            # a teammate: only its terminal, and only when this chat allows it
+    if os.environ.get("CROSSTALK_MEMBER"):          # a teammate: only its terminal, and only when this chat allows it
         if name == "run_command" and os.environ.get("CROSSTALK_RUN_IN") and str(a.get("command", "")).strip():
             return run_command(str(a["command"]), os.environ["CROSSTALK_RUN_IN"])[0]
         raise Refused("Not available in this chat.")
@@ -2959,7 +3032,7 @@ def mcp(app):
         elif msg.get("method") == "ping":
             out["result"] = {}
         elif msg.get("method") == "tools/list":
-            out["result"] = {"tools": TOOLS if "CROSSTALK_MEMBER" not in os.environ else
+            out["result"] = {"tools": TOOLS if not os.environ.get("CROSSTALK_MEMBER") else
                                       [RUN_TOOL] if os.environ.get("CROSSTALK_RUN_IN") else []}
         elif msg.get("method") == "tools/call":
             try:

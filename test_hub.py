@@ -12,9 +12,10 @@ from pathlib import Path
 TMP = tempfile.mkdtemp(prefix="crosstalk-test-")
 os.environ["CROSSTALK_HOME"] = TMP
 import hub  # noqa: E402
-hub.MCP_FILES = {k: Path(TMP) / "ai-config" / v.name for k, v in hub.MCP_FILES.items()}     # never the real ones
+hub.MCP_FILES = {k: Path(TMP) / "ai-config" / k / v.name for k, v in hub.MCP_FILES.items()}     # never the real ones
 
 SCRIPT, CALLS, BRAINS, LIVE, PEAK, JOBS = {}, [], [], [], [0], []
+REAL_INVOKE = hub.invoke
 
 
 def fake(who, session, prompt, folder, edits, raw="", lookup=(), model="", effort="", on_step=lambda s: None, on_start=lambda p: None, run=False):
@@ -75,7 +76,9 @@ def test_routing():
     assert hub.route("you", "@ChatGPT and @gemini: go") == {"codex", "gemini"}
     assert hub.route("codex", "finished") == {"claude"}
     assert hub.route("claude", "Codex did well") == set()
-    assert hub.route("claude", "@claude @all") == {"codex", "gemini"}
+    assert hub.route("claude", "@claude @all") == {"codex", "gemini", "grok"}
+    assert hub.route("claude", "@all", crew=("claude", "codex", "gemini")) == {"codex", "gemini"}, "only who is on the team"
+    assert hub.route("you", "@grok and @xAI") == {"grok"}
     assert hub.route("claude", "mail me@gemini.com, run `@codex`, ```\n@gemini\n```") == set()
 
 
@@ -237,7 +240,8 @@ def test_compact_the_whole_chat():
     hub.compact(room, "the colour is green")
     settle(room)
     assert sorted(order()) == ["claude", "codex", "gemini"] and all(c[2].startswith(hub.HANDOFF) and "the colour is green" in c[2] for c in CALLS)
-    assert all(m["condensed"] and not m["active"] for m in hub.state(room)["members"]) and not hub.TIDY
+    crew = hub.crew_of(hub.need_room(room))
+    assert all(m["condensed"] and not m["active"] for m in hub.state(room)["members"] if m["who"] in crew) and not hub.TIDY
     # someone at work does it before the next turn
     play({"claude": ["sure"]}, "more", room=room)
     CALLS.clear()
@@ -369,12 +373,19 @@ def test_instructions_and_memory_switch():
 
 def test_mcp_servers_reach_the_team():
     files = hub.MCP_FILES
-    files["claude"].parent.mkdir(parents=True, exist_ok=True)
+    for f in files.values():
+        f.parent.mkdir(parents=True, exist_ok=True)
     files["claude"].write_text(json.dumps({"mcpServers": {"blockbench": {"command": "node", "args": ["bb.js"]}, "crosstalk": {"command": "x"}}}), "utf-8")
     files["codex"].write_text('[mcp_servers.blender]\ncommand = "py"\nargs = ["-m", "blender"]\nenv = { PORT = "9876" }\n[mcp_servers.node_repl]\ncommand = "repl.exe"\n', "utf-8")
     files["gemini"].write_text(json.dumps({"mcpServers": {"mine": {"command": "mine.exe"}}}), "utf-8")
+    files["grok"].write_text('[mcp_servers.blender]\ncommand = "py"\n[mcp_servers.crosstalk]\ncommand = "x"\n', "utf-8")
     c = {x["name"]: x for x in hub.connectors()}
     assert set(c) == {"blockbench", "blender", "node_repl", "mine", hub.CHROME}, c
+    assert "grok" in c["blender"]["choices"] and "grok" not in c["mine"]["choices"], "Grok has only the servers in its own file"
+    args, _ = hub.command("grok", "grok", "", "hi", True, folder=TMP)
+    rules = [args[i + 1] for i, a in enumerate(args) if a == "--allow"]
+    assert "MCPTool(blender__*)" in rules and not any("mine" in r or "blockbench" in r for r in rules), rules
+    Path(args[args.index("--prompt-file") + 1]).unlink()
     assert c["blender"]["who"] == "everyone" and c["node_repl"]["who"] == "codex" and "everyone" not in c["node_repl"]["choices"], "the screen: one AI"
     args, _ = hub.command("claude", "claude", "", "hi", True)
     assert set(json.loads(Path(args[args.index("--mcp-config") + 1]).read_text("utf-8"))["mcpServers"]) == {"blockbench", "blender", "mine"}
@@ -626,7 +637,7 @@ def plan(who, left, reset=0, only="", name="5-hour"):
 
 def test_the_lead_changes_when_its_plan_is_used_up():
     hub.save_preferences({"keep": 5})
-    found, hub.find_cli = hub.find_cli, lambda who: who      # only someone whose tool is installed can take over
+    found, hub.find_cli = hub.find_cli, lambda who: who if who != "grok" else None     # only someone whose tool is installed can take over
     try:
         plan("claude", 3), plan("codex", 60), plan("gemini", 90)
         room = play({"gemini": ["TASK @codex: build", "Report."], "codex": ["built\nDONE #1"]}, "make tea")
@@ -903,9 +914,15 @@ def test_permissions():
     assert "Bash" not in on["claude"] and "mcp__crosstalk__run_command" in on["claude"], "Claude too gets the sandboxed terminal only"
     assert "network_access=true" in on["codex"] and 'sandbox_mode="workspace-write"' in on["codex"]
     assert "command(*)" in on["gemini"] and "mcp(crosstalk/run_command)" in on["gemini"], "Gemini only gets the sandboxed terminal"
+    assert "dontAsk" in on["grok"] and "run_terminal_cmd" in on["grok"] and "MCPTool(crosstalk__run_command)" in on["grok"], "Grok too"
+    assert "Edit(D:/site/**)" in on["grok"] and "--trust" not in on["grok"], "a project's own Grok settings stay unread"
+    same = lambda *a, **k: [x for x in hub.command(*a, **k)[0] if "prompts" not in x]       # each prompt has its own file
     for w in hub.AIS:
-        assert hub.command(w, "x", "", "hi", False, run=True) == hub.command(w, "x", "", "hi", False), "read-only stays read-only"
+        assert same(w, "x", "", "hi", False, run=True) == same(w, "x", "", "hi", False), "read-only stays read-only"
         assert "dangerously" not in on[w] and "bypass" not in on[w] and "full-access" not in on[w]
+        assert "yolo" not in on[w] and "always-approve" not in on[w]
+    ro = " ".join(hub.command("grok", "x", "", "hi", False, folder="D:/site")[0])
+    assert "Edit(" not in ro and "Write(" not in ro and "MCPTool(crosstalk" not in ro
     room = hub.new_room("t", editors=["claude"])
     get = lambda: hub.one("SELECT * FROM rooms WHERE id=?", room)
     assert "You can run commands" in hub.charter("claude", get()) and "You cannot run" in hub.charter("gemini", get())
@@ -1001,6 +1018,48 @@ def test_signed_out_shows():
     time.sleep(.3)
     assert "claude" not in hub.SIGNED_OUT
     hub.look_up = was
+
+
+GROK = r"""import json, sys
+a = sys.argv
+prompt = open(a[a.index("--prompt-file") + 1], encoding="utf-8").read()
+for ev in [
+    {"type": "system", "subtype": "init", "session_id": "g-1", "model": "grok-4.6"},
+    {"type": "assistant", "message": {"content": [{"type": "text", "text": "Reading it."},
+        {"type": "tool_use", "id": "c1", "name": "read_file", "input": {"target_file": "app.py"}},
+        {"type": "tool_use", "id": "c2", "name": "search_replace", "input": {"file_path": "app.py", "old_string": "a", "new_string": "b"}},
+        {"type": "tool_use", "id": "c3", "name": "crosstalk__run_command", "input": {"command": "pytest"}}],
+        "usage": {"input_tokens": 50, "output_tokens": 5}}, "parent_tool_use_id": None, "session_id": "g-1"},
+    {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "c3", "content": "1 failed\n[exit code 1]"}]},
+     "parent_tool_use_id": None, "session_id": "g-1"},
+    {"type": "result", "subtype": "success", "is_error": False, "result": "Done: " + prompt, "session_id": "g-1",
+     "usage": {"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}]:
+    print(json.dumps(ev), flush=True)
+"""
+
+
+def test_a_turn_of_grok():
+    """Grok's real stream, from a pretend grok: what it said, its steps, its session, and no prompt file left behind."""
+    if hub.WIN:
+        return
+    exe = Path(TMP) / "fake-grok"
+    exe.write_text(f"#!{sys.executable}\n{GROK}", "utf-8")
+    exe.chmod(0o755)
+    found, hub.find_cli = hub.find_cli, lambda who: str(exe)
+    before = set((hub.HOME / "prompts").glob("*"))
+    try:
+        r = REAL_INVOKE("grok", "", "make tea", TMP, True)
+    finally:
+        hub.find_cli = found
+    assert r["error"] == "" and r["text"] == "Done: make tea" and r["session"] == "g-1" and r["tokens"] == 120, r
+    steps = [x.get("do") for x in r["steps"] if "do" in x]
+    assert steps[0].startswith("Read") and steps[1].startswith("Edited") and "pytest" in steps[2], steps
+    assert r["steps"][2].get("minus") == 1 and r["steps"][3]["failed"] is True, r["steps"]
+    assert set((hub.HOME / "prompts").glob("*")) == before, "the prompt file is gone"
+    ev = {"type": "error", "message": "Not logged in"}
+    r = {"error": ""}
+    hub.parse_grok(ev, r)
+    assert r["error"] == "Not logged in"
 
 
 def test_media_follows_the_model():
