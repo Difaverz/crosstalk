@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Crosstalk: a local group chat where Claude, Codex and Gemini work as a team.
+"""Crosstalk: a local group chat where Claude, Codex, Gemini and Grok work as a team.
 
-    python hub.py install  put a shortcut on the desktop and connect the desktop apps
+    python hub.py install  put a shortcut on the desktop (on a Mac: Crosstalk.app) and connect the desktop apps
     python hub.py          start the app and open it
     python hub.py serve    start it without opening a window
     python hub.py stop     stop it, unless the team is at work
@@ -14,13 +14,18 @@ import hashlib
 import http.server
 import json
 import os
+import plistlib
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import sqlite3
 import subprocess
 import sys
+if sys.version_info < (3, 11):      # a Mac comes with Python 3.9, which lacks tomllib
+    sys.exit(f"Crosstalk needs Python 3.11 or newer, and this is {sys.version.split()[0]}. Get it from https://www.python.org/downloads/"
+             + (" or with: brew install python" if sys.platform == "darwin" else ""))
 import tempfile
 import threading
 import time
@@ -39,10 +44,11 @@ CHATS = HOME / "chats" if os.environ.get("CROSSTALK_HOME") else Path.home() / "C
 PORT = int(os.environ.get("CROSSTALK_PORT", "4517"))
 URL = f"http://127.0.0.1:{PORT}"
 WIN = os.name == "nt"
+MAC = sys.platform == "darwin"
 
 LEAD = "claude"
-AIS = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini"}
-ALIASES = {"chatgpt": "codex", "gpt": "codex", "openai": "codex", "antigravity": "gemini", "agy": "gemini"}
+AIS = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini", "grok": "Grok"}
+ALIASES = {"chatgpt": "codex", "gpt": "codex", "openai": "codex", "antigravity": "gemini", "agy": "gemini", "xai": "grok"}
 
 # What Claude may look up through the user's claude.ai connectors, when a chat allows it. Reading only: nothing here sends,
 # changes or deletes.
@@ -135,12 +141,25 @@ def bump():
         CHANGED.notify_all()
 
 
+SETTINGS = threading.Lock()             # Windows refuses to replace a file while it is being read
+
+
 def settings():
     try:
-        s = json.loads((HOME / "settings.json").read_text("utf-8"))
+        with SETTINGS:
+            s = json.loads((HOME / "settings.json").read_text("utf-8"))
         return s if isinstance(s, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def off():
+    """The AIs the user turned off in Settings. They do nothing in any chat, as if they were not installed."""
+    return [w for w in settings().get("off") or () if w in AIS]
+
+
+def usable():
+    return [w for w in AIS if find_cli(w) and w not in off()] or list(AIS)
 
 
 THEMES, MODES = ("", "claude", "chatgpt"), ("", "light", "dark")
@@ -150,12 +169,14 @@ def preferences():
     """The user's settings with everything filled in, as the settings window shows them."""
     s = settings()
     number = lambda k, start: s[k] if isinstance(s.get(k), int) else start
+    team, crew = s.get("defaults") or {}, usable()  # a new chat has every AI that is installed and on
+    lead = team.get("lead", LEAD)
     return {"reply_limit": number("reply_limit", REPLY_LIMIT), "memory_limit": number("memory_limit", MEMORY_LIMIT),
             "report": s.get("report") if s.get("report") in REPORTS else "normal",
             "notify": s.get("notify") if s.get("notify") in ("done", "reports", "off") else "done",
             "keep": number("keep", KEEP), "memory": s.get("memory", True) is not False,
             "instructions": s.get("instructions") if isinstance(s.get("instructions"), str) else "",
-            "defaults": team_options(s.get("defaults") or {}, {}),
+            "off": off(), "defaults": team_options(team | {"crew": crew, "lead": lead if lead in crew else crew[0]}, {}),
             # None until chosen here, so a look picked before this was kept keeps showing
             "theme": s["theme"] if s.get("theme") in THEMES else None, "mode": s["mode"] if s.get("mode") in MODES else None}
 
@@ -175,7 +196,8 @@ TEAM = """Every teammate you bring in first reads the chat and the files, which 
 
 def team_options(a, now):
     """Check the team part of a request. Anything left out keeps its present value."""
-    now = {"lead": LEAD, "crew": list(AIS), "pace": "normal", "models": {}, "efforts": {}, "helpers": 4, "quiet": True} | now
+    crew = usable()
+    now = {"lead": LEAD if LEAD in crew else crew[0], "crew": crew, "pace": "normal", "models": {}, "efforts": {}, "helpers": 4, "quiet": True} | now
     out = {"crew": [w for w in AIS if w in a.get("crew", now["crew"])], "lead": a.get("lead", now["lead"]),
            "pace": a.get("pace", now["pace"]), "helpers": a.get("helpers", now["helpers"]), "quiet": a.get("quiet", now["quiet"]) is True,
            "models": {w: m for w, m in a.get("models", now["models"]).items() if w in AIS and m},
@@ -218,9 +240,12 @@ def save_preferences(a):
         s["skills"] = (s.get("skills") or {}) | {str(n): on if on in (True, "always") else False for n, on in a["skills"].items()}
     if "defaults" in a:
         s["defaults"] = team_options(a["defaults"], {})
+        crew = s["defaults"].pop("crew")            # kept as who is off, so an AI installed later is on by itself
+        s["off"] = [w for w in AIS if w not in crew and (find_cli(w) or w in off())]
     tmp = HOME / "settings.tmp"
     tmp.write_text(json.dumps(s, indent=2, ensure_ascii=False), "utf-8")
-    tmp.replace(HOME / "settings.json")
+    with SETTINGS:
+        tmp.replace(HOME / "settings.json")
     find_skills()
     bump()
 
@@ -235,19 +260,39 @@ def key():
     return f.read_text("utf-8").strip()
 
 
-# ---------------------------------------------------------------- the three command-line tools
+# ---------------------------------------------------------------- the command-line tools
 
 def find_cli(who):
-    names = {"claude": "claude", "codex": "codex", "gemini": "agy"}
+    names = {"claude": "claude", "codex": "codex", "gemini": "agy", "grok": "grok"}
     spots = {
-        "claude": ["~/.local/bin/claude.exe", "~/.local/bin/claude"],
+        "claude": ["~/.local/bin/claude.exe", "~/.local/bin/claude", "~/.claude/local/claude"],
         "codex": ["~/AppData/Local/Programs/OpenAI/Codex/bin/codex.exe", "~/.local/bin/codex"],
         "gemini": ["~/AppData/Local/agy/bin/agy.exe", "~/.local/bin/agy"],
+        "grok": ["~/.grok/bin/grok.exe", "~/.grok/bin/grok"],     # xAI's own installer; an unrelated "grok" on the PATH comes after
     }
     for spot in spots[who]:
         if os.path.exists(os.path.expanduser(spot)):
             return os.path.expanduser(spot)
     return shutil.which(names[who])
+
+
+def full_path():
+    """Started from the Dock or Finder, a Mac app gets only /usr/bin:/bin:/usr/sbin:/sbin, without Homebrew, npm or nvm. So take the
+    PATH the user's own terminal has, and the usual install folders, for us and for every tool we start."""
+    if WIN:
+        return
+    found = []
+    shell = os.environ.get("SHELL") or ("/bin/zsh" if MAC else "/bin/sh")
+    try:
+        p = subprocess.run([shell, "-ilc", 'printf "\n<path>%s</path>" "$PATH"'], capture_output=True, text=True, timeout=15,
+                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+        if m := re.search(r"<path>(.*?)</path>", p.stdout):
+            found = m[1].split(":")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    usual = ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "~/.npm-global/bin", "~/.bun/bin", "~/.volta/bin"]
+    have = os.environ.get("PATH", "").split(os.pathsep)
+    os.environ["PATH"] = os.pathsep.join(dict.fromkeys(x for x in [*have, *found, *map(os.path.expanduser, usual)] if x and os.path.isdir(x)))
 
 
 def codex_prefs():
@@ -263,14 +308,15 @@ def codex_prefs():
 
 
 # What each tool offers this user, asked from the tool itself: [id, name, efforts, what it is for]
-MODELS = {"claude": [[m, m.capitalize(), list(EFFORTS[1:6]), ""] for m in ("haiku", "sonnet", "opus")], "codex": [], "gemini": []}
+MODELS = {"claude": [[m, m.capitalize(), list(EFFORTS[1:6]), ""] for m in ("haiku", "sonnet", "opus")], "codex": [], "gemini": [], "grok": []}
 DEFAULT = dict.fromkeys(AIS, "")        # the name of the model a tool takes when nothing is chosen
 LIMITS = {w: [] for w in AIS}           # {"name", "left" in percent, "reset", "only": which models it counts for}
 ASKED = {}                              # who -> when we last asked
 
 
 def tool_env():
-    return {k: v for k, v in os.environ.items() if not k.upper().startswith(("CLAUDE", "ANTHROPIC", "CROSSTALK"))} | {"CROSSTALK_MEMBER": "1"}
+    return {k: v for k, v in os.environ.items() if not k.upper().startswith(("CLAUDE", "ANTHROPIC", "CROSSTALK"))} | {
+        "CROSSTALK_MEMBER": "1", "GROK_DISABLE_AUTOUPDATER": "1"}
 
 
 def output(args):
@@ -361,6 +407,15 @@ def look_up(who):
         windows = [w for w in (got[2]["rateLimits"].get(k) for k in ("primary", "secondary")) if w]
         LIMITS[who] = [{"name": {300: "5-hour", 10080: "weekly"}.get(w.get("windowDurationMins"), f"{(w.get('windowDurationMins') or 0) // 60}-hour"),
                         "left": max(100 - round(w["usedPercent"]), 0), "reset": w.get("resetsAt") or 0, "only": ""} for w in windows]
+    elif who == "grok":
+        text = output([exe, "models"])
+        if LOGGED_OUT.search(text) and not re.search(r"^\W*grok-", text, re.M):
+            raise RuntimeError("logged out")
+        found = list(dict.fromkeys(re.findall(r"^[\s*>•-]*(grok-[\w.\-]+)", text, re.M)))
+        if found:
+            # ponytail: the efforts each model takes are not listed; these three are the ones every reasoning model has
+            MODELS[who] = [[m, m.replace("grok-", "Grok ").replace("-", " "), list(EFFORTS[1:4]), ""] for m in found]
+        # ponytail: "grok usage" answers only through its background service, so its plan limits are not shown yet
     else:
         found = {}                                  # listed once per effort, like "name-high<tab>Name (High)"
         for slug, name in re.findall(r"^(\S+)\t(.+?)\s*$", output([exe, "models"]), re.M):
@@ -390,7 +445,7 @@ def refresh(who=None, after=60):
         with LOCK:
             (HOME / "known.json").write_text(json.dumps([MODELS, DEFAULT, LIMITS]), "utf-8")
         bump()
-    for w in [who] if who else AIS:
+    for w in [who] if who else usable():
         if time.time() - ASKED.get(w, 0) >= after:
             ASKED[w] = time.time()
             threading.Thread(target=work, args=(w,), daemon=True).start()
@@ -417,7 +472,9 @@ def clock(t):
 
 
 def resting(who, model=""):
-    """Why this AI must not work now: the user wants to keep the rest of its limit."""
+    """Why this AI must not work now: the user turned it off, or wants to keep the rest of its limit."""
+    if who in off():
+        return OFF
     keep = preferences()["keep"]
     low = [x for x in limits(who, model) if x["left"] < keep]
     if low:
@@ -522,7 +579,7 @@ def box_env(folder):
 # ---------------------------------------------------------------- the user's own MCP servers, such as Blender or Blockbench
 
 MCP_FILES = {"claude": Path.home() / ".claude.json", "codex": Path.home() / ".codex/config.toml",
-             "gemini": Path.home() / ".gemini/config/mcp_config.json"}
+             "gemini": Path.home() / ".gemini/config/mcp_config.json", "grok": Path.home() / ".grok/config.toml"}
 SCREEN = re.compile(r"computer|chrome|browser|playwright|puppeteer|desktop|screen|node_repl|cua", re.I)
 CHROME = "Claude in Chrome"             # Claude's own way into the user's Chrome; not a server in a file
 GEMINI_MCP = threading.Lock()
@@ -536,13 +593,13 @@ def given_to_gemini():
 
 
 def servers():
-    """The MCP servers set up for any of the three, by name: how to start it, and who had it. Crosstalk's own is left out,
+    """The MCP servers set up for any of the AIs, by name: how to start it, and who had it. Crosstalk's own is left out,
     and so are the ones Crosstalk wrote into Gemini's file itself."""
     found, ours = {}, given_to_gemini()
     for who, f in MCP_FILES.items():
         try:
             text = f.read_text("utf-8")
-            listed = (tomllib.loads(text).get("mcp_servers") if who == "codex" else json.loads(text).get("mcpServers")) or {}
+            listed = (tomllib.loads(text).get("mcp_servers") if f.suffix == ".toml" else json.loads(text).get("mcpServers")) or {}
         except (OSError, ValueError, AttributeError):
             continue
         for name, spec in listed.items():
@@ -564,7 +621,7 @@ def connectors():
     chosen, out = settings().get("mcp") or {}, []
     for name, x in sorted(servers().items(), key=lambda kv: kv[0].lower()):
         screen = bool(SCREEN.search(name))
-        can = x["has"] if name == CHROME else list(AIS)
+        can = x["has"] if name == CHROME else [w for w in AIS if w != "grok" or "grok" in x["has"]]
         choices = (can if screen else ["everyone", *can]) + ["off"]
         out.append({"name": name, "spec": x["spec"], "screen": screen, "choices": choices,
                     "who": chosen.get(name) if chosen.get(name) in choices else x["has"][0] if screen else "everyone"})
@@ -572,7 +629,7 @@ def connectors():
 
 
 def given(who):
-    return [c for c in connectors() if c["who"] in (who, "everyone")]
+    return [c for c in connectors() if c["who"] == who or c["who"] == "everyone" and who in c["choices"]]
 
 
 def connected(who):
@@ -670,6 +727,22 @@ def command(who, exe, session, prompt, edits, lookup=(), model="", effort="", fo
         for k, v in prefs.items():
             args += ["-c", f"{k}={json.dumps(v)}"]
         return args + ([session] if session else []) + ["-"], prompt
+    if who == "grok":
+        # Only what is listed here runs; anything else is refused at once, never asked. Its own terminal stays off, like Claude's.
+        # No --trust: a project's own Grok settings, hooks and servers could run outside the sandbox, so they stay unread.
+        allow = ["WebFetch", "WebSearch"] + ([f"Edit({Path(folder).as_posix()}/**)", f"Write({Path(folder).as_posix()}/**)"] if edits and folder else [])
+        allow += ["MCPTool(crosstalk__run_command)"] if run else []
+        allow += [f"MCPTool({c['name']}__*)" for c in mcps if c["spec"]] + [t for t in extra if "(" in t]
+        args = [exe, "--output-format", "streaming-messages-json", "--permission-mode", "dontAsk", "--no-auto-update", "--verbatim",
+                "--disallowed-tools", "run_terminal_cmd,Agent", "--deny", "Bash"]
+        for rule in allow:
+            args += ["--allow", rule]
+        if folder:
+            args += ["--cwd", folder]
+        args += (["--model", model] if model else []) + (["--effort", effort] if effort else [])
+        # the prompt goes in a file: it can be longer than a Windows command line, and stdin is only read by newer versions
+        args += (["--resume", session] if session else []) + ["--prompt-file", prompt_file(prompt)]
+        return args, ""
     # gemini: never --mode accept-edits, it writes outside the chosen folder
     deny = ["command(*)"] + ([] if edits else ["write_file(*)"])
     if edits and folder:                            # without this rule it can only write in the temp folder
@@ -687,22 +760,32 @@ def command(who, exe, session, prompt, edits, lookup=(), model="", effort="", fo
 
 
 GET = {"claude": "https://code.claude.com/docs/en/setup", "codex": "https://developers.openai.com/codex/cli",
-       "gemini": "https://antigravity.google/docs/getting-started?tab=cli"}
-SIGN_IN = {"claude": "claude", "codex": "codex login", "gemini": "agy"}
+       "gemini": "https://antigravity.google/docs/getting-started?tab=cli", "grok": "https://github.com/xai-org/grok-build"}
+SIGN_IN = {"claude": "claude", "codex": "codex login", "gemini": "agy", "grok": "grok login"}
 LOGGED_OUT = re.compile(r"log ?in|logged out|sign ?in|authenticat|unauthori[sz]ed|credential|oauth|401", re.I)
 SIGNED_OUT = set()
 
 
 MISSING = "its command-line tool is not installed"
+OFF = "it is turned off in Settings"
 
 
 # the plan is used up, not just a busy server
-USED_UP = re.compile(r"(usage|rate|session|weekly|hour|plan|spend\w*) limit|hit your limit|quota|out of credits|resource.?exhausted|\b429\b|for yourself", re.I)
+USED_UP = re.compile(r"(usage|rate|session|weekly|hour|plan|spend\w*) limit|hit your limit|quota|out of credits|resource.?exhausted|\b429\b|for yourself|turned off in Settings", re.I)
+
+
+def prompt_file(prompt):
+    """A file for one prompt, which invoke() deletes when the turn is over."""
+    (HOME / "prompts").mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=HOME / "prompts", suffix=".md")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(prompt)
+    return name
 
 
 def explain(who, error):
     """The tool's own message, plus what to do about it when we know."""
-    if "for yourself" in error:                     # see resting()
+    if error == OFF or "for yourself" in error:     # see resting()
         return error
     if error == MISSING:
         return f"{error}. Install it from {GET[who]} and run {SIGN_IN[who]} once to sign in"
@@ -920,7 +1003,30 @@ def parse_gemini(ev, r):
             r["error"] = f"it tried something this chat does not allow ({names})"
 
 
-PARSE = {"claude": parse_claude, "codex": parse_codex, "gemini": parse_gemini}
+# Grok's own tools, by the name Claude has for the same thing
+GROK_TOOLS = {"read_file": "Read", "search_replace": "Edit", "write_file": "Write", "list_dir": "Glob", "grep": "Grep",
+              "web_search": "WebSearch", "web_fetch": "WebFetch"}
+
+
+def parse_grok(ev, r):
+    """Grok writes the same stream as Claude (streaming-messages-json), with its own tool names. MCP tools are server__tool."""
+    if ev.get("type") == "error":
+        r["error"] = str(ev.get("message") or "unknown error")
+        return
+    if ev.get("type") == "assistant":
+        for part in ev["message"].get("content", []):
+            if part.get("type") == "server_tool_use":       # its web search, answered in the same message
+                part.update(type="tool_use", name="WebSearch")
+            if part.get("type") == "tool_use":
+                name, i = str(part.get("name", "")), part.get("input") if isinstance(part.get("input"), dict) else {}
+                part["name"] = GROK_TOOLS.get(name) or (f"mcp__{name}" if "__" in name else name)
+                i.setdefault("file_path", i.get("target_file") or i.get("path") or "")
+                i.setdefault("content", i.get("contents", ""))
+                part["input"] = i
+    parse_claude(ev, r)
+
+
+PARSE = {"claude": parse_claude, "codex": parse_codex, "gemini": parse_gemini, "grok": parse_grok}
 
 
 def invoke(who, session, prompt, folder, edits, raw="", lookup=(), model="", effort="",
@@ -936,8 +1042,18 @@ def invoke(who, session, prompt, folder, edits, raw="", lookup=(), model="", eff
     env = tool_env()                                # marked as a member: the team itself must not open more teams
     if run and edits and who == "codex":
         env |= box_env(folder)
-    if run and edits and who == "gemini":
+    if run and edits and who in ("gemini", "grok"):
         env["CROSSTALK_RUN_IN"] = folder
+    if who == "grok":                               # the servers this chat gives it, not the ones it finds in Claude's or Cursor's settings
+        env |= {"GROK_CLAUDE_MCPS_ENABLED": "0", "GROK_CURSOR_MCPS_ENABLED": "0"}
+    try:
+        return run_turn(who, args, stdin, folder, env, r, on_start)
+    finally:
+        if "--prompt-file" in args:
+            Path(args[args.index("--prompt-file") + 1]).unlink(missing_ok=True)
+
+
+def run_turn(who, args, stdin, folder, env, r, on_start):
     with tempfile.TemporaryFile() as err:
         try:
             p = subprocess.Popen(args, cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
@@ -1018,7 +1134,8 @@ def route(sender, text, lead=LEAD, crew=tuple(AIS)):
 
 
 def crew_of(room):
-    return [w for w in room["crew"].split(",") if w]
+    """Who works in this chat. One that is turned off is left out, but a lead stays until someone takes over (see take_turn)."""
+    return [w for w in room["crew"].split(",") if w and (w == room["lead"] or w not in off())]
 
 
 def display(sender, helper=0):
@@ -1032,7 +1149,7 @@ def display(sender, helper=0):
 FILE = re.compile(r"^[\s>*-]*FILE\W*:[ \t`*\"]*(.+?)[`*\"]*[ \t]*$", re.M)
 NAMED = re.compile(r"(!?)\[[^\]\n]*\]\(<?([^)\n>]+)>?\)|`([^`\n]{1,200})`")       # a link, a picture or `a name`
 MEDIA = {"claude": "looks at pictures", "codex": "looks at pictures and makes images",
-         "gemini": "looks at pictures, watches videos, listens to audio and makes images"}
+         "gemini": "looks at pictures, watches videos, listens to audio and makes images", "grok": "looks at pictures"}
 SEES = {}                 # who -> model -> what it takes in, where the tool says so (Codex)
 
 
@@ -1243,6 +1360,12 @@ def chrome():
         exe = Path(base or ".") / "Google/Chrome/Application/chrome.exe"
         if exe.exists():
             return str(exe)
+    for name in ("Google Chrome", "Chromium") if MAC else ():
+        for apps in ("/Applications", os.path.expanduser("~/Applications")):
+            if Path(apps, f"{name}.app/Contents/MacOS", name).exists():
+                return str(Path(apps, f"{name}.app/Contents/MacOS", name))
+    if not WIN and not MAC:
+        return next((x for x in map(shutil.which, ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")) if x), None)
 
 
 def abilities(who, room):
@@ -1259,8 +1382,8 @@ def abilities(who, room):
               "\n- Run and test your own work before you hand it over. Stop programs you started when you are done."
             # Chrome cannot set up its own sandbox inside Codex's, which already limits it to the project folder. Edge does not start at all.
             + (f"\n- To test a page from this project in a real browser, start \"{chrome()}\" with --headless=new --disable-gpu --no-sandbox and a "
-               "--user-data-dir inside .crosstalk/, and drive it with --dump-dom, --screenshot or --remote-debugging-port. Edge does not work "
-               "here. Use this only for the project's own pages, never to open the internet." if chrome() else ""))
+               "--user-data-dir inside .crosstalk/, and drive it with --dump-dom, --screenshot or --remote-debugging-port."
+               + (" Edge does not work here." if WIN else "") + " Use this only for the project's own pages, never to open the internet." if chrome() else ""))
 
 
 def helper_prompt(room, t):
@@ -1650,7 +1773,7 @@ def take_turn(room_id, who, run):
             said_it, next_lead = f"{AIS[who]} could not answer: {explain(who, r['error'])}.", None
             if who == lead and USED_UP.search(r["error"]):
                 next_lead = stand_in(room, who)
-                said_it += f" {AIS[next_lead]} leads now and reports to you." if next_lead else " Nobody else can take over right now. Write again when a limit has reset."
+                said_it += f" {AIS[next_lead]} leads now and reports to you." if next_lead else " Nobody else can take over right now." + (" Write again when a limit has reset." if low != OFF else "")
             with LOCK:
                 if next_lead:
                     DB.execute("UPDATE rooms SET lead=? WHERE id=?", (next_lead, room_id))
@@ -1731,6 +1854,22 @@ NEVER_SAVED = ".crosstalk/\nnode_modules/\n.venv/\nvenv/\n__pycache__/\n"
 FAILED = "The check failed"
 
 
+GIT = []
+
+
+def git_exe():
+    """Git, if it really works. A Mac has /usr/bin/git even without Git: that one only asks to install Apple's developer tools."""
+    if not GIT:
+        exe = shutil.which("git")
+        if exe and MAC and exe == "/usr/bin/git":
+            try:
+                exe = exe if subprocess.run(["xcode-select", "-p"], capture_output=True, timeout=10).returncode == 0 else None
+            except (OSError, subprocess.TimeoutExpired):
+                exe = None
+        GIT.append(exe)
+    return GIT[0]
+
+
 def undo_store(folder):
     return HOME / "undo" / hashlib.sha256(os.path.normcase(os.path.abspath(folder)).encode()).hexdigest()[:16]
 
@@ -1740,7 +1879,7 @@ def git(folder, *args, give=b"", check=True):
     env = {k: v for k, v in tool_env().items() if not k.upper().startswith("GIT_")} | {
         "GIT_DIR": str(undo_store(folder)), "GIT_WORK_TREE": str(folder), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_LITERAL_PATHSPECS": "1"}
-    return subprocess.run([shutil.which("git"), "-c", "core.autocrlf=false", "-c", "core.longpaths=true", "-c", "core.compression=1", "-c", "gc.auto=0", *args],
+    return subprocess.run([git_exe(), "-c", "core.autocrlf=false", "-c", "core.longpaths=true", "-c", "core.compression=1", "-c", "gc.auto=0", *args],
                           cwd=folder, env=env, input=give, capture_output=True, timeout=120, check=check,
                           creationflags=subprocess.CREATE_NO_WINDOW if WIN else 0).stdout
 
@@ -1804,7 +1943,7 @@ def begin_job(room_id, run):
     with SAVING:
         room = one("SELECT * FROM rooms WHERE id=?", room_id)
         folder = room["folder"]
-        if room["point"] or folder in UNSAVED or not shutil.which("git"):
+        if room["point"] or folder in UNSAVED or not git_exe():
             return
         try:
             q("UPDATE rooms SET point=? WHERE id=?", json.dumps(snapshot(folder) | {"folder": folder}), room_id)
@@ -1863,7 +2002,7 @@ WHO = []                                # who commits, when Git itself does not 
 def identity():
     """The user's own Git name. Without one, their GitHub name, so commits count as theirs on GitHub."""
     if not WHO:
-        if output([shutil.which("git"), "config", "user.name"]).strip() and output([shutil.which("git"), "config", "user.email"]).strip():
+        if output([git_exe(), "config", "user.name"]).strip() and output([git_exe(), "config", "user.email"]).strip():
             WHO.append([])
         else:
             found = output([shutil.which("gh"), "api", "user", "--jq", '.login + " " + (.id|tostring)']).split() if shutil.which("gh") else []
@@ -1874,7 +2013,7 @@ def identity():
 
 def project_git(folder, *args, check=True, tool="git"):
     """The project's own Git (or GitHub's gh), run by the app itself: the AIs' sandbox keeps them out of .git."""
-    p = subprocess.run([shutil.which(tool), *(identity() if tool == "git" else ()), *args], cwd=folder, capture_output=True, text=True,
+    p = subprocess.run([git_exe() if tool == "git" else shutil.which(tool), *(identity() if tool == "git" else ()), *args], cwd=folder, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=300, stdin=subprocess.DEVNULL, env=tool_env(),
                        creationflags=subprocess.CREATE_NO_WINDOW if WIN else 0)
     if check and p.returncode:
@@ -1883,7 +2022,7 @@ def project_git(folder, *args, check=True, tool="git"):
 
 
 def uses_git(folder):
-    return bool(shutil.which("git")) and project_git(folder, "rev-parse", "--is-inside-work-tree", check=False) == "true"
+    return bool(git_exe()) and project_git(folder, "rev-parse", "--is-inside-work-tree", check=False) == "true"
 
 
 def keep_out(folder):
@@ -1911,7 +2050,7 @@ IGNORE = ".env\n.env.*\n*.pem\n*.key\nnode_modules/\n.venv/\nvenv/\n__pycache__/
 def save_online(room):
     """One click: commit what is not saved yet and upload it. A project without GitHub becomes a private repository there."""
     folder = need_room(room)["folder"]
-    if not shutil.which("git"):
+    if not git_exe():
         raise Refused("Git is not installed. Get it from git-scm.com, then try again.")
     if any(r["edits"] and overlaps(r["folder"], folder) for r in RUNS.values()):
         raise Refused("The team is still changing files here. Wait until it is done, then save.")
@@ -2014,7 +2153,7 @@ def need_room(i):
 def check_folder(folder):
     p = Path(os.path.expanduser(str(folder).strip().strip('"')))
     if not p.is_absolute() or not p.is_dir():
-        raise Refused("That folder does not exist. Use a full path, like D:\\Projects\\site.")
+        raise Refused("That folder does not exist. Use a full path, like " + ("D:\\Projects\\site." if WIN else "~/Projects/site."))
     return p.resolve()
 
 
@@ -2121,8 +2260,9 @@ def change_room(room, title=None, folder=None, editors=None, lookup=None, comman
     with LOCK:
         if checks is not None:
             DB.execute("UPDATE rooms SET checks=? WHERE id=?", (str(checks).strip(), room))
+        away = set(r["crew"].split(",")) - set(now["crew"])         # turned off in Settings: back in this chat once turned on
         store(room, title or r["title"], path, allowed, r["lookup"].split(",") if lookup is None else lookup,
-              r["commands"] if commands is None else commands, t)
+              r["commands"] if commands is None else commands, t | {"crew": [w for w in AIS if w in t["crew"] or w in away]})
         if (t["lead"], t["crew"]) != (now["lead"], now["crew"]):
             names = f"The team is now {', '.join(AIS[w] for w in t['crew'])}. " if t["crew"] != now["crew"] else ""
             waiting = t["lead"] != now["lead"] and (room, now["lead"]) not in RUNS and one(
@@ -2215,10 +2355,16 @@ def open_folder(room):
     folder = need_room(room)["folder"]
     if not os.path.isdir(folder):
         raise Refused("That folder no longer exists.")
-    if WIN:
-        os.startfile(folder)
+    launch(folder)
+
+
+def launch(*args):
+    """Open with the program the system picks: a folder in Explorer, Finder or the file manager."""
+    if WIN and len(args) == 1:
+        os.startfile(args[0])
     else:
-        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", folder])
+        subprocess.Popen(["open" if MAC else "xdg-open", *map(str, args)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
 
 
 # What a click opens in its own program. Anything else that is text opens in an editor, and the rest is only shown in its folder: an
@@ -2259,18 +2405,21 @@ def open_file(room, path, show=False):
     if not f:
         raise Refused("That file is no longer in the project folder.")
     kind = f.suffix.lower()
-    if not show and (f.is_dir() or kind in DOCUMENTS or (kind in TEXTS and not WIN)):
-        if WIN:
-            os.startfile(f)
-        else:
-            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(f)])
+    # on a Mac a folder with an extension can be a program (an .app), and "open" would start it
+    folder = f.is_dir() and not (MAC and f.suffix)
+    if not show and (folder or kind in DOCUMENTS or (kind in TEXTS and not WIN and not MAC)):
+        launch(f)
+    elif not show and kind in TEXTS and MAC:
+        launch("-t", f)                             # TextEdit or the user's text editor; "open" alone would run a .command or .py
     elif not show and kind in TEXTS:
         subprocess.Popen([os.path.join(os.environ["SystemRoot"], "System32", "notepad.exe"), str(f)])
     elif WIN:
         subprocess.Popen(f'"{os.environ["SystemRoot"]}\\explorer.exe" /select,"{f}"')
+    elif MAC:
+        launch("-R", f)                             # shown in Finder, selected
     else:
-        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(f.parent)])
-    return "" if show or f.is_dir() or kind in DOCUMENTS | TEXTS else f"Crosstalk does not start programs for you, so it only showed {f.name} in its folder."
+        launch(f.parent)
+    return "" if show or folder or kind in DOCUMENTS | TEXTS else f"Crosstalk does not start programs for you, so it only showed {f.name} in its folder."
 
 
 def open_memory(room):
@@ -2283,10 +2432,7 @@ def open_memory(room):
 
 def skills_folder():
     (HOME / "skills").mkdir(exist_ok=True)
-    if WIN:
-        os.startfile(HOME / "skills")
-    else:
-        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(HOME / "skills")])
+    launch(HOME / "skills")
 
 
 def attach(room, name, data):
@@ -2310,6 +2456,13 @@ def quit_app():
 
 
 def pick_folder():
+    if MAC:                                         # the system's own dialog: Python from Homebrew often comes without tkinter
+        try:
+            p = subprocess.run(["osascript", "-e", "activate", "-e", 'POSIX path of (choose folder with prompt "Choose a folder for this chat")'],
+                               capture_output=True, text=True, encoding="utf-8", timeout=300, stdin=subprocess.DEVNULL)
+            return os.path.normpath(p.stdout.strip()) if p.returncode == 0 and p.stdout.strip() else ""
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
     code = ("import tkinter as t, tkinter.filedialog as f; r=t.Tk(); r.withdraw(); r.attributes('-topmost',1); "
             "import sys; sys.stdout.reconfigure(encoding='utf-8'); print(f.askdirectory(title='Choose a folder for this chat'))")
     try:
@@ -2574,6 +2727,22 @@ def maximize(title="Crosstalk", wait=15):
     return False
 
 
+MAC_BROWSERS = ["Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium", "Arc", "Vivaldi"]
+LINUX_BROWSERS = ["google-chrome", "google-chrome-stable", "microsoft-edge", "microsoft-edge-stable", "chromium", "chromium-browser", "brave-browser"]
+
+
+def app_browser():
+    """A browser that can open the window as an app, without its bars: Chrome, Edge or another one built on Chromium."""
+    if MAC:
+        for name in MAC_BROWSERS:
+            for apps in ("/Applications", os.path.expanduser("~/Applications")):
+                exe = Path(apps, f"{name}.app", "Contents", "MacOS", name)
+                if exe.exists():
+                    return str(exe)
+        return None
+    return next((x for x in map(shutil.which, LINUX_BROWSERS) if x), None)
+
+
 def show():
     link = f"{URL}/?key={key()}"
     if WIN:                                         # its own window, without browser bars
@@ -2583,6 +2752,13 @@ def show():
                 subprocess.Popen([str(edge), f"--app={link}"])
                 threading.Thread(target=maximize, daemon=True).start()
                 return
+    elif exe := app_browser():
+        try:
+            subprocess.Popen([exe, f"--app={link}"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+            return
+        except OSError:
+            pass
     webbrowser.open(link)
 
 
@@ -2638,11 +2814,14 @@ def ask_to_quit():
 
 
 def connect_apps(args):
-    """Add Crosstalk to Claude, Codex and Antigravity through each tool's own command, so their settings stay valid."""
+    """Add Crosstalk to Claude, Codex, Antigravity and Grok through each tool's own command, so their settings stay valid."""
     how = {"claude": lambda exe: ([exe, "mcp", "remove", "--scope", "user", "crosstalk"],
                                   [exe, "mcp", "add", "--scope", "user", "crosstalk", "--", *args, "Claude"]),
            "codex": lambda exe: ([exe, "mcp", "remove", "crosstalk"], [exe, "mcp", "add", "crosstalk", "--", *args, "Codex"]),
-           "gemini": lambda exe: ([exe, "mcp", "remove", "crosstalk"], [exe, "mcp", "add", "crosstalk", "--", *args, "Antigravity"])}
+           "gemini": lambda exe: ([exe, "mcp", "remove", "crosstalk"], [exe, "mcp", "add", "crosstalk", "--", *args, "Antigravity"]),
+           # Grok fills in ${...} when it starts the server, so a teammate's terminal knows its folder however Grok passes its environment
+           "grok": lambda exe: ([exe, "mcp", "remove", "crosstalk"], [exe, "mcp", "add", "crosstalk", "-e", "CROSSTALK_MEMBER=${CROSSTALK_MEMBER:-}",
+                                                                      "-e", "CROSSTALK_RUN_IN=${CROSSTALK_RUN_IN:-}", "--", *args, "Grok"])}
     for who, name in AIS.items():
         exe = find_cli(who)
         if not exe:
@@ -2656,6 +2835,49 @@ def connect_apps(args):
             print(f"  {name}: connected" if p.returncode == 0 else f"  {name}: not connected. {brief(p.stderr or p.stdout, 200)}")
         except (OSError, subprocess.TimeoutExpired) as x:
             print(f"  {name}: not connected. {brief(x, 200)}")
+
+
+def mac_app(app):
+    """Crosstalk.app in ~/Applications, so it starts like any other Mac app. It starts Crosstalk in the background and quits,
+    like the Windows shortcut: closing the window does not stop the team, and the app brings the window back."""
+    bundle = Path.home() / "Applications" / "Crosstalk.app"
+    (bundle / "Contents/MacOS").mkdir(parents=True, exist_ok=True)
+    (bundle / "Contents/Resources").mkdir(exist_ok=True)
+    start = bundle / "Contents/MacOS/Crosstalk"
+    start.write_text("#!/bin/sh\n"
+                     f"cd {shlex.quote(str(app))} || exit 1\n"
+                     f"nohup {shlex.quote(sys.executable)} {shlex.quote(str(app / 'hub.py'))} open "
+                     f">> {shlex.quote(str(HOME / 'crosstalk.log'))} 2>&1 &\n", "utf-8")
+    start.chmod(0o755)
+    icon = mac_icon(app / "web" / "icon.ico", bundle / "Contents/Resources/Crosstalk.icns")
+    plist = {"CFBundleName": "Crosstalk", "CFBundleDisplayName": "Crosstalk", "CFBundleIdentifier": "local.crosstalk",
+             "CFBundleExecutable": "Crosstalk", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0",
+             "LSMinimumSystemVersion": "10.15"} | ({"CFBundleIconFile": "Crosstalk"} if icon else {})
+    (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(plist))
+    # Finder and the Dock keep an old icon until they are told the app changed
+    subprocess.run(["touch", str(bundle)], capture_output=True)
+    lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    if os.path.exists(lsregister):
+        subprocess.run([lsregister, "-f", str(bundle)], capture_output=True, timeout=60)
+    return bundle
+
+
+def mac_icon(ico, icns):
+    """The biggest picture in icon.ico, turned into a Mac icon with the system's own sips."""
+    try:
+        data = ico.read_bytes()
+        entries = [data[6 + 16 * i:22 + 16 * i] for i in range(int.from_bytes(data[4:6], "little"))]
+        best = max(entries, key=lambda e: (e[0] or 256) * (e[1] or 256))
+        size, at = int.from_bytes(best[8:12], "little"), int.from_bytes(best[12:16], "little")
+        png = data[at:at + size]
+        if not png.startswith(b"\x89PNG"):
+            return False
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "icon.png").write_bytes(png)
+            p = subprocess.run(["sips", "-s", "format", "icns", str(Path(tmp, "icon.png")), "--out", str(icns)], capture_output=True, timeout=60)
+        return p.returncode == 0 and icns.exists()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
 
 
 def install():
@@ -2678,6 +2900,11 @@ def install():
             **os.environ, "CT_EXE": str(windowless if windowless.exists() else sys.executable), "CT_HUB": str(app / "hub.py"),
             "CT_DIR": str(app), "CT_ICON": str(app / "web" / "icon.ico")})
         print(f"Shortcut: {p.stdout.strip()}" if p.returncode == 0 else f"No shortcut: {brief(p.stderr, 200)}")
+    elif MAC:
+        try:
+            print(f"App: {mac_app(app)}. Open it from Launchpad or Spotlight, or drag it to the Dock.")
+        except (OSError, subprocess.SubprocessError) as x:
+            print(f"No app: {brief(x, 200)}. Start it with: {sys.executable} {app / 'hub.py'}")
     else:
         print(f"Start it with: {sys.executable} {app / 'hub.py'}")
     print("Desktop apps:")
@@ -2692,15 +2919,15 @@ def install():
             if running():
                 print("Crosstalk is running again with the new version.")
                 break
-    print("Done. Restart the Claude, Codex and Antigravity apps once, so they notice the team tools.")
+    print("Done. Restart the Claude, Codex and Antigravity apps and Grok once, so they notice the team tools.")
 
 
 # ---------------------------------------------------------------- MCP, so the desktop apps can join in
 
 TOOLS = [
     {"name": "team_send", "description":
-        "Post a message in a Crosstalk team chat, where Claude (lead), Codex and Gemini work together. Mention @claude, "
-        "@codex, @gemini or @all to choose who answers; with no mention the lead takes it and involves the others as needed. "
+        "Post a message in a Crosstalk team chat, where Claude (lead), Codex, Gemini and Grok work together. Mention @claude, "
+        "@codex, @gemini, @grok or @all to choose who answers; with no mention the lead takes it and involves the others as needed. "
         "Leave out chat to start a new one. Returns at once; call team_wait for the answers.",
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string"}, "chat": {"type": "integer", "description": "Chat id from team_chats or an earlier team_send."}},
@@ -2716,7 +2943,8 @@ TOOLS = [
 
 
 RUN_TOOL = {"name": "run_command", "description":
-    "Run one command line in the project folder and return its output. On Windows it is a cmd.exe line, so && and > work. It can use "
+    "Run one command line in the project folder and return its output. " + ("It is a cmd.exe line" if WIN else "It is an sh line")
+    + ", so && and > work. It can use "
     "the internet and can change files only in the project folder. It is stopped after 15 minutes.",
     "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}
 
@@ -2767,7 +2995,7 @@ def api(path, body=None, app="App", timeout=40):
 
 
 def call_tool(name, a, app):
-    if "CROSSTALK_MEMBER" in os.environ:            # a teammate: only its terminal, and only when this chat allows it
+    if os.environ.get("CROSSTALK_MEMBER"):          # a teammate: only its terminal, and only when this chat allows it
         if name == "run_command" and os.environ.get("CROSSTALK_RUN_IN") and str(a.get("command", "")).strip():
             return run_command(str(a["command"]), os.environ["CROSSTALK_RUN_IN"])[0]
         raise Refused("Not available in this chat.")
@@ -2827,7 +3055,7 @@ def mcp(app):
         elif msg.get("method") == "ping":
             out["result"] = {}
         elif msg.get("method") == "tools/list":
-            out["result"] = {"tools": TOOLS if "CROSSTALK_MEMBER" not in os.environ else
+            out["result"] = {"tools": TOOLS if not os.environ.get("CROSSTALK_MEMBER") else
                                       [RUN_TOOL] if os.environ.get("CROSSTALK_RUN_IN") else []}
         elif msg.get("method") == "tools/call":
             try:
@@ -2842,6 +3070,7 @@ def mcp(app):
 
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "open"
+    full_path()
     if mode == "mcp":
         mcp(sys.argv[2] if len(sys.argv) > 2 else "App")
     elif mode == "install":
