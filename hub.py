@@ -49,7 +49,6 @@ MAC = sys.platform == "darwin"
 LEAD = "claude"
 AIS = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini", "grok": "Grok"}
 ALIASES = {"chatgpt": "codex", "gpt": "codex", "openai": "codex", "antigravity": "gemini", "agy": "gemini", "xai": "grok"}
-EXTRA = {"grok"}            # on new chats only where its tool is installed: most people have the first three
 
 # What Claude may look up through the user's claude.ai connectors, when a chat allows it. Reading only: nothing here sends,
 # changes or deletes.
@@ -142,12 +141,25 @@ def bump():
         CHANGED.notify_all()
 
 
+SETTINGS = threading.Lock()             # Windows refuses to replace a file while it is being read
+
+
 def settings():
     try:
-        s = json.loads((HOME / "settings.json").read_text("utf-8"))
+        with SETTINGS:
+            s = json.loads((HOME / "settings.json").read_text("utf-8"))
         return s if isinstance(s, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def off():
+    """The AIs the user turned off in Settings. They do nothing in any chat, as if they were not installed."""
+    return [w for w in settings().get("off") or () if w in AIS]
+
+
+def usable():
+    return [w for w in AIS if find_cli(w) and w not in off()] or list(AIS)
 
 
 THEMES, MODES = ("", "claude", "chatgpt"), ("", "light", "dark")
@@ -157,12 +169,14 @@ def preferences():
     """The user's settings with everything filled in, as the settings window shows them."""
     s = settings()
     number = lambda k, start: s[k] if isinstance(s.get(k), int) else start
+    team, crew = s.get("defaults") or {}, usable()  # a new chat has every AI that is installed and on
+    lead = team.get("lead", LEAD)
     return {"reply_limit": number("reply_limit", REPLY_LIMIT), "memory_limit": number("memory_limit", MEMORY_LIMIT),
             "report": s.get("report") if s.get("report") in REPORTS else "normal",
             "notify": s.get("notify") if s.get("notify") in ("done", "reports", "off") else "done",
             "keep": number("keep", KEEP), "memory": s.get("memory", True) is not False,
             "instructions": s.get("instructions") if isinstance(s.get("instructions"), str) else "",
-            "defaults": team_options(s.get("defaults") or {}, {}),
+            "off": off(), "defaults": team_options(team | {"crew": crew, "lead": lead if lead in crew else crew[0]}, {}),
             # None until chosen here, so a look picked before this was kept keeps showing
             "theme": s["theme"] if s.get("theme") in THEMES else None, "mode": s["mode"] if s.get("mode") in MODES else None}
 
@@ -182,7 +196,8 @@ TEAM = """Every teammate you bring in first reads the chat and the files, which 
 
 def team_options(a, now):
     """Check the team part of a request. Anything left out keeps its present value."""
-    now = {"lead": LEAD, "crew": [w for w in AIS if w not in EXTRA or find_cli(w)], "pace": "normal", "models": {}, "efforts": {}, "helpers": 4, "quiet": True} | now
+    crew = usable()
+    now = {"lead": LEAD if LEAD in crew else crew[0], "crew": crew, "pace": "normal", "models": {}, "efforts": {}, "helpers": 4, "quiet": True} | now
     out = {"crew": [w for w in AIS if w in a.get("crew", now["crew"])], "lead": a.get("lead", now["lead"]),
            "pace": a.get("pace", now["pace"]), "helpers": a.get("helpers", now["helpers"]), "quiet": a.get("quiet", now["quiet"]) is True,
            "models": {w: m for w, m in a.get("models", now["models"]).items() if w in AIS and m},
@@ -225,9 +240,12 @@ def save_preferences(a):
         s["skills"] = (s.get("skills") or {}) | {str(n): on if on in (True, "always") else False for n, on in a["skills"].items()}
     if "defaults" in a:
         s["defaults"] = team_options(a["defaults"], {})
+        crew = s["defaults"].pop("crew")            # kept as who is off, so an AI installed later is on by itself
+        s["off"] = [w for w in AIS if w not in crew and (find_cli(w) or w in off())]
     tmp = HOME / "settings.tmp"
     tmp.write_text(json.dumps(s, indent=2, ensure_ascii=False), "utf-8")
-    tmp.replace(HOME / "settings.json")
+    with SETTINGS:
+        tmp.replace(HOME / "settings.json")
     find_skills()
     bump()
 
@@ -427,7 +445,7 @@ def refresh(who=None, after=60):
         with LOCK:
             (HOME / "known.json").write_text(json.dumps([MODELS, DEFAULT, LIMITS]), "utf-8")
         bump()
-    for w in [who] if who else AIS:
+    for w in [who] if who else usable():
         if time.time() - ASKED.get(w, 0) >= after:
             ASKED[w] = time.time()
             threading.Thread(target=work, args=(w,), daemon=True).start()
@@ -454,7 +472,9 @@ def clock(t):
 
 
 def resting(who, model=""):
-    """Why this AI must not work now: the user wants to keep the rest of its limit."""
+    """Why this AI must not work now: the user turned it off, or wants to keep the rest of its limit."""
+    if who in off():
+        return OFF
     keep = preferences()["keep"]
     low = [x for x in limits(who, model) if x["left"] < keep]
     if low:
@@ -747,10 +767,11 @@ SIGNED_OUT = set()
 
 
 MISSING = "its command-line tool is not installed"
+OFF = "it is turned off in Settings"
 
 
 # the plan is used up, not just a busy server
-USED_UP = re.compile(r"(usage|rate|session|weekly|hour|plan|spend\w*) limit|hit your limit|quota|out of credits|resource.?exhausted|\b429\b|for yourself", re.I)
+USED_UP = re.compile(r"(usage|rate|session|weekly|hour|plan|spend\w*) limit|hit your limit|quota|out of credits|resource.?exhausted|\b429\b|for yourself|turned off in Settings", re.I)
 
 
 def prompt_file(prompt):
@@ -764,7 +785,7 @@ def prompt_file(prompt):
 
 def explain(who, error):
     """The tool's own message, plus what to do about it when we know."""
-    if "for yourself" in error:                     # see resting()
+    if error == OFF or "for yourself" in error:     # see resting()
         return error
     if error == MISSING:
         return f"{error}. Install it from {GET[who]} and run {SIGN_IN[who]} once to sign in"
@@ -1113,7 +1134,8 @@ def route(sender, text, lead=LEAD, crew=tuple(AIS)):
 
 
 def crew_of(room):
-    return [w for w in room["crew"].split(",") if w]
+    """Who works in this chat. One that is turned off is left out, but a lead stays until someone takes over (see take_turn)."""
+    return [w for w in room["crew"].split(",") if w and (w == room["lead"] or w not in off())]
 
 
 def display(sender, helper=0):
@@ -1751,7 +1773,7 @@ def take_turn(room_id, who, run):
             said_it, next_lead = f"{AIS[who]} could not answer: {explain(who, r['error'])}.", None
             if who == lead and USED_UP.search(r["error"]):
                 next_lead = stand_in(room, who)
-                said_it += f" {AIS[next_lead]} leads now and reports to you." if next_lead else " Nobody else can take over right now. Write again when a limit has reset."
+                said_it += f" {AIS[next_lead]} leads now and reports to you." if next_lead else " Nobody else can take over right now." + (" Write again when a limit has reset." if low != OFF else "")
             with LOCK:
                 if next_lead:
                     DB.execute("UPDATE rooms SET lead=? WHERE id=?", (next_lead, room_id))
@@ -2238,8 +2260,9 @@ def change_room(room, title=None, folder=None, editors=None, lookup=None, comman
     with LOCK:
         if checks is not None:
             DB.execute("UPDATE rooms SET checks=? WHERE id=?", (str(checks).strip(), room))
+        away = set(r["crew"].split(",")) - set(now["crew"])         # turned off in Settings: back in this chat once turned on
         store(room, title or r["title"], path, allowed, r["lookup"].split(",") if lookup is None else lookup,
-              r["commands"] if commands is None else commands, t)
+              r["commands"] if commands is None else commands, t | {"crew": [w for w in AIS if w in t["crew"] or w in away]})
         if (t["lead"], t["crew"]) != (now["lead"], now["crew"]):
             names = f"The team is now {', '.join(AIS[w] for w in t['crew'])}. " if t["crew"] != now["crew"] else ""
             waiting = t["lead"] != now["lead"] and (room, now["lead"]) not in RUNS and one(

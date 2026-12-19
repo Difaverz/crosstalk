@@ -4,8 +4,9 @@ const AI = { claude: "Claude", codex: "Codex", gemini: "Gemini", grok: "Grok" };
 const PACES = { quick: ["Quick", "Small jobs, light on your limits"], normal: ["Normal", "Most work"], thorough: ["Thorough", "Hard problems, heavy on your limits"] };
 const EFFORTS = { "": "Team setting", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Maximum", ultra: "Ultra" };
 let LANES = [];
-// Grok gets a lane only where it is installed or already in a chat: most people have the first three
-const lanesFor = s => ["you", ...Object.keys(AI).filter(k => k !== "grok" || s.installed?.[k] || s.rooms.some(r => r.crew.includes(k)))];
+// Only the AIs this computer has are shown, and the ones already in a chat
+const usable = k => state.installed[k] && !state.preferences.off.includes(k);
+const lanesFor = s => ["you", ...Object.keys(AI).filter(k => usable(k) || s.rooms.some(r => r.crew.includes(k)))];
 
 // The look is kept in this browser, and set before anything is drawn
 const look = () => Object.assign(document.documentElement.dataset, { theme: localStorage.theme || "", mode: localStorage.mode || "" });
@@ -175,7 +176,7 @@ function render() {
   const wanted = lanesFor(state);
   if (wanted.join() !== LANES.join()) { LANES = wanted; document.documentElement.style.setProperty("--lanes", LANES.length); }
   if (changed("models", [state.models, state.default_models])) for (const f of [newTeam, editTeam, defaultTeam]) f?.models();
-  if (changed("limits", [state.limits, state.preferences.keep, new Date().toDateString()])) $("limits").replaceChildren(...plans());
+  if (changed("limits", [state.limits, state.preferences.keep, state.preferences.off, new Date().toDateString()])) $("limits").replaceChildren(...plans());
   const now = state.rooms.find(r => r.id === room);
   seenAt ||= Object.fromEntries(state.rooms.map(r => [r.id, r.last || r.created]));      // first time: everything counts as seen
   if (now && state.room === room && (now.last || 0) > (seenAt[room] || 0)) { seenAt[room] = now.last; localStorage.seenAt = JSON.stringify(seenAt); }
@@ -196,6 +197,7 @@ function render() {
   $("folder").textContent = now ? now.folder : "";
   $("start").hidden = !!now;
   $("view").hidden = !now || state.room !== room || !state.messages.some(aside);     // nothing to hide, no switch
+  if (changed("on", [state.preferences.off, state.installed])) newTeam = null;
   if (changed("defaults", state.preferences.defaults) || !newTeam) newTeam = teamForm($("new-team"), newTeam?.touched() ? newTeam.read() : { ...state.preferences.defaults, editors: Object.keys(AI), lookup: [], commands: true }, true, newTeam?.touched());
   $("options").hidden = $("open-folder").hidden = $("team").hidden = $("show-team").hidden = !now;
   $("stop").hidden = !now || !now.busy.length;
@@ -249,7 +251,7 @@ function render() {
 /* How much is left of every plan, and when it fills up again */
 function plans() {
   const when = t => { const d = new Date(t * 1000); return t - Date.now() / 1000 < 43200 ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString([], { weekday: "short" }); };
-  const rows = Object.keys(AI).filter(k => state.limits[k].length || state.signed_out[k]).map(k => el("div", { class: "plan " + k }, el("span", { class: "name" }, AI[k]),
+  const rows = Object.keys(AI).filter(k => usable(k) && (state.limits[k].length || state.signed_out[k])).map(k => el("div", { class: "plan " + k }, el("span", { class: "name" }, AI[k]),
     state.signed_out[k] && el("small", { class: "out" }, state.signed_out[k]),
     ...state.limits[k].map(x => {
       const low = x.left < Math.max(state.preferences.keep, 1), used = 100 - x.left, words = `${used}% of the ${x.name} limit used${x.reset ? ", resets " + new Date(x.reset * 1000).toLocaleString([], { weekday: "long", hour: "2-digit", minute: "2-digit" }) : ""}${low ? `. ${AI[k]} rests until then` : ""}`;
@@ -682,7 +684,7 @@ function member(m, now) {
   const box = el("div", { class: "member " + m.who + (m.run || busy ? " busy" : "") });
   const top = el("div", { class: "top" }, el("i"), el("span", { class: "name" }, AI[m.who]));
   if (m.run) top.append(el("time", { "data-since": m.run.started }));
-  const doing = !state.installed[m.who] ? "Its command-line tool is not installed" : m.run ? (m.run.task ? `Working on #${m.run.task}` : "Working") : m.waiting || state.tasks.some(t => t.owner === m.who && !t.helper && t.waits.length) || state.tasks.some(t => t.giver === m.who && t.run) ? "Waiting for the others" : now.lead === m.who ? "Leads and reports to you"
+  const doing = state.preferences.off.includes(m.who) ? "Turned off in Settings" : !state.installed[m.who] ? "Its command-line tool is not installed" : m.run ? (m.run.task ? `Working on #${m.run.task}` : "Working") : m.waiting || state.tasks.some(t => t.owner === m.who && !t.helper && t.waits.length) || state.tasks.some(t => t.giver === m.who && t.run) ? "Waiting for the others" : now.lead === m.who ? "Leads and reports to you"
     : busy ? `${busy} ${busy === 1 ? "helper" : "helpers"} working` : !m.active && !m.condensed && did ? `Did ${did} helper ${did === 1 ? "job" : "jobs"}`
     : !m.active && !m.condensed && state.messages.some(x => x.sender === now.lead) ? "Not needed so far" : "Ready";
   box.append(top, el("p", {}, doing));
@@ -986,22 +988,23 @@ function teamForm(box, v, folded, changed = false) {
   const pace = el("fieldset", { class: "pace" }, ...Object.entries(PACES).map(([k, [n, why]]) =>
     el("label", {}, el("input", { type: "radio", name: id, value: k, checked: k === v.pace }), el("b", {}, n), el("small", {}, why))));
   pace.setAttribute("aria-label", "How hard the team thinks");
-  const rows = Object.entries(AI).map(([k, n]) => {
+  const here = Object.entries(AI).filter(([k]) => v.crew.includes(k) || (v.lookup ? usable(k) : state.installed[k]));      // Settings shows the ones turned off too
+  for (const [k, n] of Object.entries(AI)) {
     const i = input[k] = { on: tick(v.crew.includes(k), n + " is on the team"), edit: tick(v.editors.includes(k), n + " can change files"),
       model: choose(models(k), v.models[k], "Model for " + n), effort: choose(efforts(k, v.models[k]), v.efforts[k], "Effort for " + n) };
     i.model.onchange = () => { const can = efforts(k, i.model.value); fill(i.effort, can, can.some(([e]) => e === i.effort.value) ? i.effort.value : ""); };
     const cell = (label, ...kids) => el("td", { "data-label": label }, ...kids);
-    return i.row = el("tr", {}, el("td", {}, el("span", { class: "name " + k }, n)), cell("On the team", el("label", {}, i.on)),
+    i.row = el("tr", {}, el("td", {}, el("span", { class: "name " + k }, n)), cell("On the team", el("label", {}, i.on)),
       cell("May edit files", el("label", {}, i.edit)), cell("Model", i.model), cell("Effort", i.effort));
-  });
-  const lead = choose(Object.entries(AI), v.lead, "Who leads");
+  }
+  const lead = choose(here, v.lead, "Who leads");
   const look = ["Notion", "Google Calendar", "Gmail"].map(n => [n, tick(v.lookup?.includes(n), "Claude can look things up in " + n)]);
   const helpers = choose([["0", "None"], ["2", "Up to 2 at once"], ["4", "Up to 4 at once"], ["8", "Up to 8 at once"]], String(v.helpers ?? 4), "Helpers");
   const quiet = el("input", { type: "checkbox", checked: v.quiet });
   const commands = tick(v.commands, "Everyone who may edit files can also run commands");
   const details = el("details", { open: !folded || !!box.querySelector("details")?.open },
     el("summary", {}, "Team, models and permissions"),
-    el("table", {}, el("thead", {}, el("tr", {}, ...["", "On the team", "May edit files", "Model", "Effort"].map(h => el("th", {}, h)))), el("tbody", {}, ...rows)),
+    el("table", {}, el("thead", {}, el("tr", {}, ...["", "On the team", "May edit files", "Model", "Effort"].map(h => el("th", {}, h)))), el("tbody", {}, ...here.map(([k]) => input[k].row))),
     el("div", { class: "pair" }, el("span", {}, "Who leads, makes the plan and reports to you"), lead),
     el("div", { class: "pair" }, el("span", {}, "Helpers the AIs may start for separate jobs"), helpers),
     v.lookup && el("fieldset", {}, el("legend", {}, "Terminal"), el("label", {}, commands, "Everyone who may edit files can also run commands")),
@@ -1012,6 +1015,7 @@ function teamForm(box, v, folded, changed = false) {
   const sync = () => {
     for (const k in AI) {
       input[k].row.classList.toggle("off", !input[k].on.checked);
+      input[k].row.hidden = !v.lookup && !input[k].on.checked;
       input[k].on.disabled = lead.value === k;
       input[k].on.title = lead.value === k ? "The lead is always on the team" : "";
       for (const x of ["edit", "model", "effort"]) input[k][x].disabled = !input[k].on.checked;
@@ -1022,7 +1026,7 @@ function teamForm(box, v, folded, changed = false) {
   box.replaceChildren(pace, el("label", { class: "quiet" }, quiet, el("span", {}, el("b", {}, "Result only"), el("small", {}, "One report at the end. Saves tokens."))), details);
   box.onchange = () => { changed = true; sync(); if (folded) render(); };
   sync();
-  return { read, touched: () => changed, models() { for (const k in AI) { const i = input[k]; fill(i.model, models(k), i.model.value); fill(i.effort, efforts(k, i.model.value), i.effort.value); } } };
+  return { read, ticks: () => here.map(([k, n]) => [k, n, input[k].on]), touched: () => changed, models() { for (const k in AI) { const i = input[k]; fill(i.model, models(k), i.model.value); fill(i.effort, efforts(k, i.model.value), i.effort.value); } } };
 }
 
 let view = localStorage.shown === "all" ? "all" : "me", peek = null;       // peek: chosen for this chat, until another one is opened
@@ -1164,7 +1168,7 @@ $("preferences").onclick = () => {
   $("mode").value = localStorage.mode || "";
   const who = { everyone: "Everyone", off: "Off", ...AI };
   $("connectors").replaceChildren(...state.connectors.map(c => el("div", { class: "pair" }, el("label", { for: "mcp-" + c.name }, c.name === "node_repl" ? "Computer use and browser (Codex)" : c.name),
-    el("select", { id: "mcp-" + c.name, name: c.name }, ...c.choices.map(x => el("option", { value: x, selected: x === c.who }, who[x]))))));
+    el("select", { id: "mcp-" + c.name, name: c.name }, ...c.choices.filter(x => !(x in AI) || usable(x) || x === c.who).map(x => el("option", { value: x, selected: x === c.who }, who[x]))))));
   const origins = [...new Set(state.skills.map(x => x.from))];
   $("skills").replaceChildren(...origins.map(from => {
     const list = state.skills.filter(x => x.from === from).sort((a, b) => b.on - a.on), on = list.filter(x => x.on).length;
@@ -1174,7 +1178,9 @@ $("preferences").onclick = () => {
           .map(([v, words]) => el("label", {}, el("input", { type: "radio", name: x.name, value: v, checked: v === (x.always ? "always" : x.on ? "on" : "off") }), words))))));
   }));
   defaultTeam = teamForm($("default-team"), { ...p.defaults, editors: Object.keys(AI) });
-  for (const c of $("default-team").querySelectorAll("th:nth-child(3), td:nth-child(3)")) c.hidden = true;   // chosen per chat, next to the folder
+  $("ais").replaceChildren(...defaultTeam.ticks().map(([k, n, on]) => { on.role = "switch"; on.ariaLabel = "Use " + n; return el("label", { class: "toggle" }, el("span", { class: "name " + k }, n), on); }));
+  $("ais").onchange = $("default-team").onchange;
+  for (const c of $("default-team").querySelectorAll(":is(th, td):is(:nth-child(2), :nth-child(3))")) c.hidden = true;   // on or off is above; editing is chosen per chat
   complain("", "prefs-error");
   $("blocked").hidden = !("Notification" in window) || Notification.permission !== "denied";
   pane("pane-general");

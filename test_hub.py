@@ -15,7 +15,8 @@ import hub  # noqa: E402
 hub.MCP_FILES = {k: Path(TMP) / "ai-config" / k / v.name for k, v in hub.MCP_FILES.items()}     # never the real ones
 
 SCRIPT, CALLS, BRAINS, LIVE, PEAK, JOBS = {}, [], [], [], [0], []
-REAL_INVOKE = hub.invoke
+REAL_INVOKE, REAL_FIND = hub.invoke, hub.find_cli
+hub.find_cli = lambda who: REAL_FIND(who) or who if who != "grok" else None     # the same team on every computer
 
 
 def fake(who, session, prompt, folder, edits, raw="", lookup=(), model="", effort="", on_step=lambda s: None, on_start=lambda p: None, run=False):
@@ -637,7 +638,6 @@ def plan(who, left, reset=0, only="", name="5-hour"):
 
 def test_the_lead_changes_when_its_plan_is_used_up():
     hub.save_preferences({"keep": 5})
-    found, hub.find_cli = hub.find_cli, lambda who: who if who != "grok" else None     # only someone whose tool is installed can take over
     try:
         plan("claude", 3), plan("codex", 60), plan("gemini", 90)
         room = play({"gemini": ["TASK @codex: build", "Report."], "codex": ["built\nDONE #1"]}, "make tea")
@@ -663,7 +663,6 @@ def test_the_lead_changes_when_its_plan_is_used_up():
         hub.LIMITS["gemini"] = [{"name": "weekly", "left": 2, "reset": 0, "only": "^(?!claude)"}, {"name": "weekly", "left": 80, "reset": 0, "only": "^claude"}]
         assert hub.resting("gemini", "") and not hub.resting("gemini", "claude-opus"), "each group of models has its own limit"
     finally:
-        hub.find_cli = found
         hub.LIMITS.update({w: [] for w in hub.AIS})
 
 
@@ -732,7 +731,7 @@ def test_a_mac_never_starts_what_an_ai_made():
         said = {name: hub.open_file(room, name) for name in ("report.pdf", "go.command", "app.py", "notes.md", "Tool.app", "site")}
     finally:
         hub.WIN, hub.MAC, hub.subprocess.Popen = real
-    got = [[Path(x).name if "/" in x else x for x in a] for a in shown]
+    got = [[Path(x).name for x in a] for a in shown]
     assert got == [["open", "report.pdf"], ["open", "-R", "go.command"], ["open", "-t", "app.py"], ["open", "-t", "notes.md"],
                    ["open", "-R", "Tool.app"], ["open", "site"]], got
     assert "does not start programs" in said["go.command"] and "does not start programs" in said["Tool.app"] and said["site"] == ""
@@ -936,7 +935,7 @@ def test_permissions():
 
 def test_terminal_stays_in_the_folder():
     """The real sandbox, no AI and no tokens. Skipped where Codex is not installed."""
-    if not hub.find_cli("codex"):
+    if not REAL_FIND("codex"):
         return
     base = Path(tempfile.mkdtemp(dir=Path.home(), prefix="crosstalk-test-"))
     try:
@@ -1036,6 +1035,47 @@ for ev in [
      "usage": {"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}]:
     print(json.dumps(ev), flush=True)
 """
+
+
+def test_a_new_team_has_only_installed_ais():
+    found = hub.find_cli
+    try:
+        for have, lead in ((["claude", "codex"], "claude"), (["codex", "grok"], "codex")):
+            hub.find_cli = lambda who: who if who in have else None
+            t = hub.team_options({}, {})
+            assert t["crew"] == have and t["lead"] == lead, t
+        assert hub.team_options({}, {"crew": ["claude", "gemini"], "lead": "claude"})["crew"] == ["claude", "gemini"], "a chosen team stays"
+    finally:
+        hub.find_cli = found
+
+
+def test_an_ai_turned_off_stays_out():
+    crew = lambda room: next(r["crew"] for r in hub.state(0)["rooms"] if r["id"] == room)
+    use = lambda *who: hub.save_preferences({"defaults": {"crew": list(who), "lead": who[0]}})
+    old, found = hub.new_room("t", crew=["claude", "codex", "gemini"], lead="gemini"), hub.find_cli
+    alone = hub.new_room("t", crew=["gemini"], lead="gemini")
+    try:
+        use("claude", "codex")
+        p = hub.preferences()
+        assert p["off"] == ["gemini"] and p["defaults"]["crew"] == ["claude", "codex"], p
+        assert crew(hub.new_room("t")) == ["claude", "codex"]
+        play({"claude": ["@gemini and @codex look", "Report."], "codex": ["seen"]}, "go", room=hub.new_room("t", crew=["claude", "codex", "gemini"]))
+        assert order() == ["claude", "codex", "claude"], f"nobody can wake it: {order()}"
+        play({"claude": ["Report."]}, "go", room=old)
+        assert order() == ["claude"] and hub.need_room(old)["lead"] == "claude", "someone else takes over an old chat it led"
+        assert crew(old) == ["claude", "codex"]
+        hub.change_room(old, title="new name", crew=["claude", "codex"], lead="claude")
+        play({}, "go", room=alone)
+        said = hub.state(alone)["messages"][-1]["text"]
+        assert order() == [] and "turned off in Settings" in said and "limit" not in said, said
+        hub.find_cli = lambda who: who              # Grok gets installed
+        assert hub.preferences()["defaults"]["crew"] == ["claude", "codex", "grok"], "a new one is on by itself"
+        hub.find_cli = found
+        use("claude", "codex", "gemini")
+        assert hub.preferences()["off"] == [] and crew(old) == ["claude", "codex", "gemini"], "back in its old chats"
+    finally:
+        hub.find_cli = found
+        hub.save_preferences({"defaults": {"crew": ["claude", "codex", "gemini"]}})
 
 
 def test_a_turn_of_grok():

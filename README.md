@@ -31,7 +31,7 @@ Crosstalk has been tested on Windows 10. The Mac version is new: tell us what do
 
 - **Just write.** Claude answers, and brings in the others when the work needs them.
 - **Ask someone directly** with `@codex`, `@gemini`, `@grok` or `@all`. A question to one AI comes straight back to you.
-- **Grok joins new chats** once its tool is installed. Tick or untick it under *Team, models and permissions*.
+- **Only the AIs you have installed are shown**, and a new chat starts with all of them. Untick one for a single chat under *Team, models and permissions*, or turn it off everywhere in *Settings > Team*.
 - **Pick a project folder** when you start a chat, or leave it empty and the chat gets its own, inside the `Crosstalk` folder in your user folder. *Open folder* shows what the team made.
 - **Result only** is on for new chats: they write to each other only what the work needs, and to you once, at the end. Untick it if you want to follow the conversation and see the steps each AI plans.
 - **Open what they made** by clicking its card or its name in the chat. Pictures are shown right there. Programs and scripts are never started by a click: code opens in Notepad (TextEdit on a Mac), anything else that could run, a Mac app too, is shown in its folder.

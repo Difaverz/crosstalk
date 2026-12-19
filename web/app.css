@@ -476,6 +476,8 @@ dialog h2 { font-size: 20px; margin-bottom: var(--s2); }
 .toggle input { appearance: none; width: 40px; height: 22px; border-radius: 11px; background: var(--line); position: relative; cursor: pointer; transition: background .15s; margin: 0; }
 .toggle input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s var(--out); }
 .toggle input:checked { background: var(--gemini); }
+.toggle input:disabled { opacity: .5; cursor: default; }
+#ais .toggle { margin-top: 0; padding: var(--s2) 0; }
 .toggle input:checked::after { transform: translateX(18px); }
 @media (max-width: 640px) {
   #prefs .sections { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
